@@ -678,38 +678,38 @@ theorem runPlan_exact (n : Nat) (f : Formula) (rootBudget : Nat) (plan : Plan)
   · rw [if_neg hc] at h
     cases h
 
-def solve (f : CNF) (cap : Nat) : Except String Outcome := do
-  match ← preprocess f with
-  | .contradictory => return .verdict false 1
-  | .residual n f =>
+def solvePreprocessed (cap : Nat) : Preprocessed → Except String Outcome
+  | .contradictory => .ok (.verdict false 1)
+  | .residual n f => do
     let rootBudget := Accounting.budget f
     let some plan ← buildPlan n cap rootBudget f | return .outside
     runPlan n f rootBudget plan
 
+def solve (f : CNF) (cap : Nat) : Except String Outcome :=
+  (preprocess f).bind (solvePreprocessed cap)
+
 theorem solve_exact (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
     (h : solve f cap = .ok (.verdict b nodes)) : b = true ↔ Sat f := by
   cases hp : preprocess f with
-  | error msg => simp [solve, hp, bind, Except.bind] at h
+  | error msg => simp [solve, hp, Except.bind] at h
   | ok pre =>
     cases pre with
     | contradictory =>
       have hf : ¬ Sat f := fun hs => (preprocess_exact f _ hp).mpr hs
-      simp [solve, hp, bind, Except.bind] at h
-      change Except.ok (ε := String) (Outcome.verdict false 1) = .ok (.verdict b nodes) at h
-      simp at h
+      simp [solve, solvePreprocessed, hp, Except.bind] at h
       simp [h.1, hf]
     | residual n rows =>
       cases he : buildPlan n cap (Accounting.budget rows) rows with
-      | error msg => simp [solve, hp, he, bind, Except.bind] at h
+      | error msg => simp [solve, solvePreprocessed, hp, he, bind, Except.bind] at h
       | ok plan =>
         cases plan with
         | none =>
-          simp [solve, hp, he, bind, Except.bind] at h
+          simp [solve, solvePreprocessed, hp, he, bind, Except.bind] at h
           change Except.ok (ε := String) Outcome.outside = .ok (.verdict b nodes) at h
           cases h
         | some plan =>
           have hv : runPlan n rows (Accounting.budget rows) plan = .ok (.verdict b nodes) := by
-            simpa [solve, hp, he, bind, Except.bind] using h
+            simpa [solve, solvePreprocessed, hp, he, bind, Except.bind] using h
           exact (runPlan_exact _ _ _ _ _ _ hv).trans (preprocess_exact f _ hp)
 
 /-- The plan used by a non-preprocessing verdict has the same budget
@@ -722,27 +722,25 @@ theorem solve_plan_resources (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
         runPlan n rows (Accounting.budget rows) p = .ok (.verdict b nodes) ∧
         p.quotientBounded cap ∧ p.accounting.paid = true ∧ p.accounting.credit ≤ Accounting.budget rows := by
   cases hp : preprocess f with
-  | error msg => simp [solve, hp, bind, Except.bind] at h
+  | error msg => simp [solve, hp, Except.bind] at h
   | ok pre =>
     cases pre with
     | contradictory =>
       left
-      simp [solve, hp, bind, Except.bind] at h
-      change Except.ok (ε := String) (Outcome.verdict false 1) = .ok (.verdict b nodes) at h
-      simp at h
+      simp [solve, solvePreprocessed, hp, Except.bind] at h
       exact ⟨rfl, h.1, h.2.symm⟩
     | residual n rows =>
       cases he : buildPlan n cap (Accounting.budget rows) rows with
-      | error msg => simp [solve, hp, he, bind, Except.bind] at h
+      | error msg => simp [solve, solvePreprocessed, hp, he, bind, Except.bind] at h
       | ok plan =>
         cases plan with
         | none =>
-          simp [solve, hp, he, bind, Except.bind] at h
+          simp [solve, solvePreprocessed, hp, he, bind, Except.bind] at h
           change Except.ok (ε := String) Outcome.outside = .ok (.verdict b nodes) at h
           cases h
         | some p =>
           have hv : runPlan n rows (Accounting.budget rows) p = .ok (.verdict b nodes) := by
-            simpa [solve, hp, he, bind, Except.bind] using h
+            simpa [solve, solvePreprocessed, hp, he, bind, Except.bind] using h
           right
           refine ⟨n, rows, p, rfl, he, hv, buildPlan_quotientBounded _ _ _ _ _ he, ?_⟩
           by_cases hcheck : (p.accounting.paid && decide (p.accounting.credit ≤ Accounting.budget rows)) = true
@@ -750,5 +748,340 @@ theorem solve_plan_resources (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
           · unfold runPlan at hv
             rw [if_neg hcheck] at hv
             cases hv
+
+
+/-- One closure round scans the edges against the known list and
+    deduplicates a list containing at most one new entry per edge. -/
+private def reachRoundCharge (width known edges : Nat) : Nat :=
+  8 * (known + edges + 1)^2 * (width + 2)^2
+
+private theorem reachStep_length_le (edges : List Arc) (known : List Form) :
+    (reachStep edges known).length ≤ known.length + edges.length := by
+  unfold reachStep
+  apply Nat.le_trans (eraseDups_length_le _)
+  rw [List.length_append]
+  exact Nat.add_le_add_left (List.length_filterMap_le _ _) _
+
+private def reachableBits (width : Nat) (edges : List Arc) : Nat → List Form → List Form × Nat
+  | 0, known => (known, 0)
+  | fuel + 1, known =>
+    let next := reachStep edges known
+    let here := reachRoundCharge width known.length edges.length
+    if next.length == known.length then (known, here)
+    else
+      let tail := reachableBits width edges fuel next
+      (tail.1, here + tail.2)
+
+theorem reachableBits_result (width : Nat) (edges : List Arc) (fuel : Nat) (known : List Form) :
+    (reachableBits width edges fuel known).1 = reachable edges fuel known := by
+  induction fuel generalizing known with
+  | zero => rfl
+  | succ fuel ih =>
+    simp only [reachableBits, reachable]
+    split
+    · rfl
+    · exact ih _
+
+private theorem reachRoundCharge_mono (width : Nat) {a b c d : Nat} (h₁ : a ≤ b) (h₂ : c ≤ d) :
+    reachRoundCharge width a c ≤ reachRoundCharge width b d :=
+  Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.pow_le_pow_left (by omega) 2))
+
+theorem reachableBits_bound (width : Nat) (edges : List Arc) (fuel : Nat) (known : List Form) :
+    (reachableBits width edges fuel known).2 ≤
+      fuel * reachRoundCharge width (known.length + fuel * edges.length) edges.length := by
+  induction fuel generalizing known with
+  | zero => simp [reachableBits]
+  | succ fuel ih =>
+    let step := reachRoundCharge width (known.length + (fuel + 1) * edges.length) edges.length
+    have hstep : reachRoundCharge width known.length edges.length ≤ step :=
+      reachRoundCharge_mono width (Nat.le_add_right _ _) (Nat.le_refl _)
+    have hnext : (reachStep edges known).length + fuel * edges.length ≤
+        known.length + (fuel + 1) * edges.length := by
+      have hl := reachStep_length_le edges known
+      rw [Nat.add_mul, Nat.one_mul]
+      omega
+    have ht : (reachableBits width edges fuel (reachStep edges known)).2 ≤ fuel * step :=
+      Nat.le_trans (ih _) (Nat.mul_le_mul_left _ (reachRoundCharge_mono width hnext (Nat.le_refl _)))
+    change (reachableBits width edges (fuel + 1) known).2 ≤ (fuel + 1) * step
+    rw [Nat.add_mul, Nat.one_mul]
+    simp only [reachableBits]
+    split <;> omega
+
+private def graphConflictBits (width : Nat) (edges : List Arc) (fuel : Nat) (w : Word) : Bool × Nat :=
+  let first := reachableBits width edges fuel [(w, false)]
+  let memberCharge := reachRoundCharge width (1 + fuel * edges.length) edges.length
+  if first.1.contains (w, true) then
+    let second := reachableBits width edges fuel [(w, true)]
+    (second.1.contains (w, false), first.2 + second.2 + 2 * memberCharge)
+  else (false, first.2 + memberCharge)
+
+private theorem graphConflictBits_result (width : Nat) (edges : List Arc) (fuel : Nat) (w : Word) :
+    (graphConflictBits width edges fuel w).1 =
+      ((reachable edges fuel [(w, false)]).contains (w, true) &&
+        (reachable edges fuel [(w, true)]).contains (w, false)) := by
+  cases h : (reachable edges fuel [(w, false)]).contains (w, true) <;>
+    simp only [graphConflictBits, reachableBits_result, h, Bool.false_eq_true, if_false,
+      if_true, Bool.false_and, Bool.true_and]
+
+private theorem graphConflictBits_cost (width : Nat) (edges : List Arc) (fuel : Nat) (w : Word) :
+    (graphConflictBits width edges fuel w).2 ≤
+      (2 * (fuel + 1)) * reachRoundCharge width (1 + fuel * edges.length) edges.length := by
+  let step := reachRoundCharge width (1 + fuel * edges.length) edges.length
+  have h₁ : (reachableBits width edges fuel [(w, false)]).2 ≤ fuel * step :=
+    reachableBits_bound width edges fuel [(w, false)]
+  have h₂ : (reachableBits width edges fuel [(w, true)]).2 ≤ fuel * step :=
+    reachableBits_bound width edges fuel [(w, true)]
+  change _ ≤ 2 * (fuel + 1) * step
+  rw [Nat.mul_add, Nat.mul_one, Nat.add_mul, Nat.mul_assoc]
+  simp only [graphConflictBits]
+  split <;> omega
+
+private def firstGraphConflict (width : Nat) (edges : List Arc) (fuel : Nat) : List Word → Bool × Nat
+  | [] => (false, 0)
+  | w :: ws =>
+    let here := graphConflictBits width edges fuel w
+    if here.1 then (true, here.2)
+    else
+      let tail := firstGraphConflict width edges fuel ws
+      (tail.1, here.2 + tail.2)
+
+private theorem firstGraphConflict_result (width : Nat) (edges : List Arc) (fuel : Nat)
+    (ws : List Word) :
+    (firstGraphConflict width edges fuel ws).1 = ws.any (fun w =>
+      (reachable edges fuel [(w, false)]).contains (w, true) &&
+        (reachable edges fuel [(w, true)]).contains (w, false)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [firstGraphConflict, List.any_cons, ← graphConflictBits_result width edges fuel w]
+    cases h : (graphConflictBits width edges fuel w).1 <;>
+      simp only [Bool.false_eq_true, if_false, if_true, Bool.false_or, Bool.true_or, ih]
+
+private theorem firstGraphConflict_cost (width : Nat) (edges : List Arc) (fuel : Nat)
+    (ws : List Word) :
+    (firstGraphConflict width edges fuel ws).2 ≤
+      ws.length * ((2 * (fuel + 1)) * reachRoundCharge width (1 + fuel * edges.length) edges.length) := by
+  induction ws with
+  | nil => simp [firstGraphConflict]
+  | cons w ws ih =>
+    have h := graphConflictBits_cost width edges fuel w
+    simp only [firstGraphConflict, List.length_cons, Nat.add_mul, Nat.one_mul]
+    split <;> omega
+
+/-- The implication-graph search with comparison and list-scan charges.
+    Constructing the initial form and edge lists is accounted separately. -/
+def binarySatSearchCounted (width : Nat) (f : Formula) : Bool × Nat :=
+  let ws := forms f
+  let c := firstGraphConflict width (arcs f) (2 * ws.length) ws
+  (!c.1, c.2)
+
+theorem binarySatSearchCounted_result (width : Nat) (f : Formula) :
+    (binarySatSearchCounted width f).1 = binarySat f := by
+  simp only [binarySatSearchCounted, firstGraphConflict_result, binarySat]
+
+theorem binarySatSearchCounted_cost (width : Nat) (f : Formula) :
+    (binarySatSearchCounted width f).2 ≤
+      let v := (forms f).length
+      let m := f.length
+      v * (2 * (2 * v + 1) * (8 * (2 + 4 * v * m + 2 * m)^2 * (width + 2)^2)) := by
+  let v := (forms f).length
+  let m := f.length
+  have he := arcs_length_le f
+  have hm := Nat.mul_le_mul_left (2 * v) he
+  have hr := reachRoundCharge_mono width
+    (Nat.add_le_add_left hm 1) he
+  apply Nat.le_trans (firstGraphConflict_cost width (arcs f) (2 * v) (forms f))
+  apply Nat.mul_le_mul_left
+  apply Nat.mul_le_mul_left
+  apply Nat.le_trans hr
+  unfold reachRoundCharge
+  have h : 1 + 2 * v * (2 * f.length) + 2 * f.length + 1 = 2 + 4 * v * m + 2 * m := by
+    dsimp only [m]
+    have hmul : 2 * v * (2 * f.length) = 4 * v * f.length := by
+      change 2 * v * (2 * f.length) = (2 * 2) * v * f.length
+      ac_rfl
+    omega
+  rw [h]
+  exact Nat.le_refl _
+
+
+private theorem mass_bounds_sizes (f : Formula) :
+    (forms f).length ≤ Accounting.mass f ∧ f.length ≤ Accounting.mass f := by
+  have h (rows : Formula) :
+      (rows.flatMap fun row => row.map Prod.fst).length ≤ Accounting.mass rows ∧
+        rows.length ≤ Accounting.mass rows := by
+    induction rows with
+    | nil => simp [Accounting.mass]
+    | cons r rest ih =>
+      simp only [List.flatMap_cons, List.length_append, List.length_map, List.length_cons,
+        Accounting.mass]
+      omega
+  exact ⟨Nat.le_trans (eraseDups_length_le _) (Nat.le_trans (List.length_filter_le ..) (h f).1),
+    (h f).2⟩
+
+def binarySearchLimit (width mass : Nat) : Nat :=
+  mass * (2 * (2 * mass + 1) * (8 * (2 + 4 * mass * mass + 2 * mass)^2 * (width + 2)^2))
+
+private theorem binarySatSearchCounted_mass (width : Nat) (f : Formula) (mass : Nat)
+    (h : Accounting.mass f ≤ mass) :
+    (binarySatSearchCounted width f).2 ≤ binarySearchLimit width mass := by
+  obtain ⟨hv, hm⟩ := mass_bounds_sizes f
+  have hv' := Nat.le_trans hv h
+  have hm' := Nat.le_trans hm h
+  have h₄ := Nat.mul_le_mul (Nat.mul_le_mul_left 4 hv') hm'
+  have h₂ := Nat.mul_le_mul_left 2 hm'
+  unfold binarySearchLimit
+  apply Nat.le_trans (binarySatSearchCounted_cost width f)
+  exact Nat.mul_le_mul hv' (Nat.mul_le_mul (Nat.mul_le_mul_left 2 (by omega))
+    (Nat.mul_le_mul_right _ (Nat.mul_le_mul_left 8 (Nat.pow_le_pow_left (by omega) 2))))
+
+private def binaryValuesSearchCounted (width : Nat) (f : Formula) :
+    List Word → List Equation × Nat
+  | [] => ([], 0)
+  | w :: rest =>
+    let tried := binarySatSearchCounted width ([(w, true)] :: f)
+    let value := !tried.1
+    let tail := binaryValuesSearchCounted width ([(w, !value)] :: f) rest
+    ((w, value) :: tail.1, tried.2 + tail.2)
+
+private theorem binaryValuesSearchCounted_result (width : Nat) (f : Formula) (ws : List Word) :
+    (binaryValuesSearchCounted width f ws).1 = binaryValues f ws := by
+  induction ws generalizing f with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [binaryValuesSearchCounted, binaryValues, binarySatSearchCounted_result, ih]
+
+private theorem binaryValuesSearchCounted_cost (width : Nat) (f : Formula) (ws : List Word)
+    (mass : Nat) (h : Accounting.mass f + 2 * ws.length ≤ mass) :
+    (binaryValuesSearchCounted width f ws).2 ≤ ws.length * binarySearchLimit width mass := by
+  induction ws generalizing f with
+  | nil => simp [binaryValuesSearchCounted]
+  | cons w ws ih =>
+    let tried := binarySatSearchCounted width ([(w, true)] :: f)
+    have hc := binarySatSearchCounted_mass width ([(w, true)] :: f) mass (by
+      simp only [Accounting.mass, List.length_nil, List.length_cons] at *
+      omega)
+    have ht := ih ([(w, !(!tried.1))] :: f) (by
+      simp only [Accounting.mass, List.length_nil, List.length_cons] at *
+      omega)
+    simp only [binaryValuesSearchCounted, List.length_cons, Nat.add_mul, Nat.one_mul]
+    change tried.2 ≤ binarySearchLimit width mass at hc
+    change tried.2 + (binaryValuesSearchCounted width ([(w, !(!tried.1))] :: f) ws).2 ≤ _
+    omega
+
+/-- Meter the original binary branch through the initial graph search and
+    every follow-up search for assignment extraction. The final assignment
+    checks have separate accounts. -/
+def decideBinarySearchCounted (width : Nat) (f : Formula) : Except String Bool × Nat :=
+  let tried := binarySatSearchCounted width f
+  if tried.1 then
+    let chosen := binaryValuesSearchCounted width f (forms f)
+    let result := if assignmentCheck f chosen.1 && chosen.1.all (fun e => e.1 < 2 ^ width) &&
+        (equationBasis [] chosen.1).isSome then .ok true
+      else .error "Binary terminal failed its assignment check"
+    (result, tried.2 + chosen.2)
+  else (.ok false, tried.2)
+
+theorem decideBinarySearchCounted_result (width : Nat) (f : Formula) :
+    (decideBinarySearchCounted width f).1 = decideBinary width f := by
+  simp only [decideBinarySearchCounted, decideBinary, binarySatSearchCounted_result,
+    binaryValuesSearchCounted_result]
+  split <;> rfl
+
+theorem decideBinarySearchCounted_cost (width : Nat) (f : Formula) :
+    (decideBinarySearchCounted width f).2 ≤
+      (Accounting.mass f + 1) * binarySearchLimit width (3 * Accounting.mass f) := by
+  have h := (mass_bounds_sizes f).1
+  let mass := 3 * Accounting.mass f
+  let step := binarySearchLimit width mass
+  have ht : (binarySatSearchCounted width f).2 ≤ step :=
+    binarySatSearchCounted_mass width f mass (by dsimp [mass]; omega)
+  have hb := binaryValuesSearchCounted_cost width f (forms f) mass (by dsimp [mass]; omega)
+  change (binaryValuesSearchCounted width f (forms f)).2 ≤ (forms f).length * step at hb
+  have hmax : (forms f).length * step ≤ Accounting.mass f * step := Nat.mul_le_mul_right _ h
+  change _ ≤ (Accounting.mass f + 1) * step
+  rw [Nat.add_mul, Nat.one_mul]
+  simp only [decideBinarySearchCounted]
+  split <;> omega
+
+
+private theorem binarySearchLimit_mono {w₁ w₂ m₁ m₂ : Nat}
+    (hw : w₁ ≤ w₂) (hm : m₁ ≤ m₂) :
+    binarySearchLimit w₁ m₁ ≤ binarySearchLimit w₂ m₂ := by
+  have hquad := Nat.mul_le_mul (Nat.mul_le_mul_left 4 hm) hm
+  have hlin := Nat.mul_le_mul_left 2 hm
+  unfold binarySearchLimit
+  exact Nat.mul_le_mul hm (Nat.mul_le_mul (Nat.mul_le_mul_left 2 (by omega))
+    (Nat.mul_le_mul (Nat.mul_le_mul_left 8 (Nat.pow_le_pow_left (by omega) 2))
+      (Nat.pow_le_pow_left (by omega) 2)))
+
+/-- Sum the graph-search charges of every binary terminal, including those
+that may be bypassed by evaluation's short-circuit branches. -/
+def Plan.binarySearchCost (width : Nat) : Plan → Nat
+  | .constant _ | .quotient .. => 0
+  | .binary f => (decideBinarySearchCounted width f).2
+  | .product a b .. | .guard a b .. => a.binarySearchCost width + b.binarySearchCost width
+
+def binaryPlanUnitLimit (width budget : Nat) : Nat :=
+  2 * binarySearchLimit width (3 * budget)
+
+theorem Plan.binarySearchCost_le (p : Plan) (width widthLimit budget : Nat)
+    (hw : width ≤ widthLimit) (hp : p.accounting.paid = true)
+    (hb : p.accounting.credit ≤ budget) :
+    p.binarySearchCost width ≤ p.accounting.credit * binaryPlanUnitLimit widthLimit budget := by
+  induction p with
+  | constant => simp [binarySearchCost]
+  | quotient => simp [binarySearchCost]
+  | binary f =>
+    have hm : Accounting.mass f ≤ Accounting.budget f := Nat.le_max_right _ _
+    have hpos : 1 ≤ Accounting.budget f := Nat.le_max_left _ _
+    have hbudget : Accounting.budget f ≤ budget := hb
+    have hc := binarySearchLimit_mono hw (Nat.mul_le_mul_left 3 (Nat.le_trans hm hbudget))
+    change (decideBinarySearchCounted width f).2 ≤
+      Accounting.budget f * (2 * binarySearchLimit widthLimit (3 * budget))
+    rw [← Nat.mul_assoc, Nat.mul_comm (Accounting.budget f) 2]
+    exact Nat.le_trans (decideBinarySearchCounted_cost width f)
+      (Nat.mul_le_mul (by omega) hc)
+  | product a b credit fa fb ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hp
+    have ha := ia hp.1.1 (by change credit ≤ budget at hb; omega)
+    have hb' := ib hp.1.2 (by change credit ≤ budget at hb; omega)
+    change a.binarySearchCost width + b.binarySearchCost width ≤ credit * _
+    exact Nat.le_trans (Nat.add_le_add ha hb')
+      (by rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ hp.2)
+  | guard a b credit word ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hp
+    have ha := ia hp.1.1 (by change credit ≤ budget at hb; omega)
+    have hb' := ib hp.1.2 (by change credit ≤ budget at hb; omega)
+    change a.binarySearchCost width + b.binarySearchCost width ≤ credit * _
+    exact Nat.le_trans (Nat.add_le_add ha hb')
+      (by rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ hp.2)
+
+
+
+/-- Retain the actual planner result and its attempted-node count. -/
+def planResidualCounted (n cap : Nat) (rows : Formula) : Except String (Option Plan) × Nat :=
+  buildPlanMetered n cap (Accounting.budget rows) rows
+
+theorem planResidualCounted_visits (n cap : Nat) (rows : Formula) :
+    (planResidualCounted n cap rows).2 + 1 ≤ 2 * Accounting.budget rows :=
+  planningVisits_bound n cap rows
+
+theorem planResidualCounted_quotientBounded (n cap : Nat) (rows : Formula) (p : Plan)
+    (h : (planResidualCounted n cap rows).1 = .ok (some p)) :
+    p.quotientBounded cap :=
+  buildPlan_quotientBounded _ _ _ _ _ h
+
+theorem solvePreprocessed_residual (cap n : Nat) (rows : Formula) :
+    solvePreprocessed cap (.residual n rows) =
+      (planResidualCounted n cap rows).1.bind (fun opt =>
+        match opt with
+        | none => .ok .outside
+        | some p => runPlan n rows (Accounting.budget rows) p) := by
+  unfold solvePreprocessed planResidualCounted buildPlan
+  cases h : (buildPlanMetered n cap (Accounting.budget rows) rows).1 with
+  | error => simp [h, Except.bind, bind]
+  | ok opt => cases opt <;> simp [h, Except.bind, bind, pure, Except.pure]
+
 
 end GuardedPooling.Affine

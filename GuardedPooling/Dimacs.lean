@@ -1,4 +1,5 @@
 import GuardedPooling.CNF
+import GuardedPooling.Decimal
 
 namespace GuardedPooling.Dimacs
 
@@ -378,5 +379,390 @@ theorem length_le_tokenMass (f : CNF) : f.length ≤ tokenMass f := by
   | cons r rs ih =>
     simp only [tokenMass, List.map_cons, List.sum_cons, List.length_cons] at ih ⊢
     omega
+
+
+
+/-- Character mass, as opposed to the number of tokens. This pays for
+    decimal digits even when a malformed token contains many characters. -/
+theorem lines_char_count (input : String) :
+    ((lines input).flatten.flatMap String.toList).length ≤ input.toList.length := by
+  have filterMass {α β : Type} (xs : List α) (keep : α → Bool) (expand : α → List β) :
+      ((xs.filter keep).flatMap expand).length ≤ (xs.flatMap expand).length := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      cases h : keep x <;> simp only [List.filter_cons, h, Bool.false_eq_true, if_true, if_false,
+        List.flatMap_cons, List.length_append] <;> omega
+  have rowMass (cs : List Char) :
+      ((tokenChars cs).flatten).length ≤ cs.length := by
+    unfold tokenChars
+    have h := filterMass ((cs.filter (· != '\r')).splitOnP fun c => c == ' ' || c == '\t')
+      (fun word => !word.isEmpty) id
+    rw [← List.flatten_eq_flatMap, ← List.flatten_eq_flatMap] at h
+    exact Nat.le_trans h (Nat.le_trans (split_flatten_length_le _ _) (List.length_filter_le ..))
+  have encodeRow (cs : List (List Char)) :
+      ((cs.map String.ofList).flatMap String.toList) = cs.flatten := by
+    induction cs with
+    | nil => rfl
+    | cons c cs ih => simp [ih]
+  have allRows (xs : List (List Char)) :
+      ((((xs.map tokenChars).map fun row => row.map String.ofList).flatten).flatMap
+        String.toList).length ≤ xs.flatten.length := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simp only [List.map_cons, List.flatten_cons, List.flatMap_append, List.length_append, encodeRow]
+      exact Nat.add_le_add (rowMass x) ih
+  unfold lines
+  simp only [List.flatten_eq_flatMap, List.flatMap_assoc] at *
+  apply Nat.le_trans (filterMass _ _ (fun row : List String => row.flatMap String.toList))
+  exact Nat.le_trans (allRows _)
+    (by simpa only [List.splitOn_eq_splitOnP, List.flatten_eq_flatMap] using
+      split_flatten_length_le (· == '\n') input.toList)
+
+private def readIntCounted (token : String) : Except String Int × Nat :=
+  let parsed := signedCounted token
+  ((match parsed.1 with
+    | none => .error s!"Invalid literal: {token}"
+    | some value => .ok value), parsed.2)
+
+private theorem readIntCounted_result (token : String) :
+    (readIntCounted token).1 = readInt token := by
+  simp [readIntCounted, readInt]
+
+private def readTokensDecimalCounted (numVars : Nat) (pending : List Int) (reversed : CNF) :
+    List String → Except String CNF × Nat
+  | [] => (if pending.isEmpty then .ok reversed.reverse
+    else .error "Last DIMACS clause is missing its zero terminator", 0)
+  | token :: rest =>
+    let parsed := readIntCounted token
+    match parsed.1 with
+    | .error msg => (.error msg, parsed.2)
+    | .ok value =>
+      if value = 0 then
+        let body := readTokensDecimalCounted numVars [] (pending.reverse.map literal :: reversed) rest
+        (body.1, parsed.2 + body.2)
+      else if value.natAbs > numVars then
+        (.error s!"Literal outside header range: {token}", parsed.2)
+      else
+        let body := readTokensDecimalCounted numVars (value :: pending) reversed rest
+        (body.1, parsed.2 + body.2)
+
+private theorem readTokensDecimalCounted_result (numVars : Nat) (pending : List Int)
+    (reversed : CNF) (tokens : List String) :
+    (readTokensDecimalCounted numVars pending reversed tokens).1 =
+      readTokensLoop numVars pending reversed tokens := by
+  induction tokens generalizing pending reversed with
+  | nil => rfl
+  | cons t ts ih =>
+    cases h : readInt t with
+    | error msg =>
+      simp only [readTokensDecimalCounted, readIntCounted_result, readTokensLoop, h,
+        bind, Except.bind]
+    | ok value =>
+      by_cases hzero : value = 0
+      · simp [readTokensDecimalCounted, readIntCounted_result, readTokensLoop, h, hzero,
+          ih, bind, Except.bind]
+      · by_cases hw : numVars < value.natAbs <;>
+          simp [readTokensDecimalCounted, readIntCounted_result, readTokensLoop, h, hzero, hw,
+            ih, bind, Except.bind]
+
+/-- Count the decimal conversion bit charges along the same branches as
+    the DIMACS parser, including the token responsible for a rejection.
+    Lexer, CNF construction and comparisons outside the decimal fold
+    are accounted separately. -/
+def parseDimacsDecimalCounted (input : String) : Except String CNF × Nat :=
+  match lines input with
+  | ["p", "cnf", v, m] :: body =>
+    let vars := headerCounted v
+    match vars.1 with
+    | none => (.error "Invalid DIMACS variable count", vars.2)
+    | some numVars =>
+      let count := headerCounted m
+      match count.1 with
+      | none => (.error "Invalid DIMACS clause count", vars.2 + count.2)
+      | some numClauses =>
+        let parsed := readTokensDecimalCounted numVars [] [] body.flatten
+        let result := parsed.1.bind fun f =>
+          if f.length = numClauses then .ok f
+          else .error "DIMACS clause count does not match header"
+        (result, vars.2 + count.2 + parsed.2)
+  | _ => (.error "Expected a p cnf header", 0)
+
+theorem parseDimacsDecimalCounted_result (input : String) :
+    (parseDimacsDecimalCounted input).1 = parseDimacs input := by
+  unfold parseDimacsDecimalCounted parseDimacs
+  split
+  · rename_i v m body hlines
+    cases hv : v.toNat? with
+    | none => simp [hv] <;> rfl
+    | some numVars =>
+      cases hm : m.toNat? <;>
+        simp [hv, hm, readTokensDecimalCounted_result, readBody, bind, Except.bind,
+          pure, Except.pure, throw] <;> rfl
+  · rfl
+
+private def charBudget (ts : List String) : Nat :=
+  (ts.flatMap String.toList).length + ts.length
+
+private theorem readTokensDecimalCounted_cost (numVars : Nat) (pending : List Int)
+    (reversed : CNF) (tokens : List String) (width : Nat) (hw : charBudget tokens ≤ width) :
+    (readTokensDecimalCounted numVars pending reversed tokens).2 ≤
+      44 * width^2 * charBudget tokens := by
+  induction tokens generalizing pending reversed with
+  | nil => simp [readTokensDecimalCounted, charBudget]
+  | cons t ts ih =>
+    have he : charBudget (t :: ts) = (t.toList.length + 1) + charBudget ts := by
+      simp only [charBudget, List.flatMap_cons, List.length_append, List.length_cons]
+      omega
+    have ht : t.toList.length + 1 ≤ width := by omega
+    have hs : charBudget ts ≤ width := by omega
+    have hc := signedCounted_cost t
+    have hh : (readIntCounted t).2 ≤ 44 * width^2 * (t.toList.length + 1) := by
+      simp only [readIntCounted]
+      apply Nat.le_trans hc
+      rw [Nat.pow_succ (t.toList.length + 1) 2, ← Nat.mul_assoc]
+      exact Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.pow_le_pow_left ht 2))
+    simp only [readTokensDecimalCounted]
+    rw [he, Nat.mul_add]
+    split
+    · omega
+    · rename_i value hvalue
+      split
+      · have hrest := ih [] (pending.reverse.map literal :: reversed) hs
+        omega
+      · split
+        · omega
+        · rename_i hwidth
+          have hrest := ih (value :: pending) reversed hs
+          omega
+
+/-- The numeric conversion bit charge is cubic in the original UTF-8
+    byte size, uniformly over accepted and rejected inputs. -/
+theorem parseDimacsDecimalCounted_cost (input : String) :
+    (parseDimacsDecimalCounted input).2 ≤ 352 * (input.utf8ByteSize + 1)^3 := by
+  have hc := Nat.le_trans (lines_char_count input) (chars_le_utf8Bytes input)
+  have ht := Nat.le_trans (lines_token_count input) (chars_le_utf8Bytes input)
+  let width := 2 * (input.utf8ByteSize + 1)
+  have hw : charBudget (lines input).flatten ≤ width := by
+    unfold charBudget width
+    omega
+  have total : 44 * width^2 * width = 352 * (input.utf8ByteSize + 1)^3 := by
+    rw [Nat.mul_assoc, ← Nat.pow_succ, show width = 2 * (input.utf8ByteSize + 1) from rfl,
+      Nat.mul_pow, ← Nat.mul_assoc]
+  rw [← total]
+  unfold parseDimacsDecimalCounted
+  split
+  · rename_i v m body hlines
+    have hmass : v.toList.length + 1 + (m.toList.length + 1) +
+        charBudget body.flatten ≤ width := by
+      rw [hlines] at hw
+      simp only [charBudget, List.flatten_cons, List.cons_append, List.nil_append, List.flatMap_cons,
+        List.length_append, List.length_cons] at hw ⊢
+      omega
+    have header (t : String) (h : t.toList.length + 1 ≤ width) :
+        (headerCounted t).2 ≤ 44 * width^2 * (t.toList.length + 1) := by
+      apply Nat.le_trans (headerCounted_cost t)
+      rw [Nat.pow_succ (t.toList.length + 1) 2, ← Nat.mul_assoc]
+      exact Nat.mul_le_mul_right _ (Nat.mul_le_mul (by decide) (Nat.pow_le_pow_left h 2))
+    have hv := header v (by omega)
+    have hm := header m (by omega)
+    have hs : charBudget body.flatten ≤ width := by omega
+    have htotal := Nat.mul_le_mul_left (44 * width^2) hmass
+    simp only [Nat.mul_add, Nat.mul_one] at htotal hv hm
+    cases hv' : v.toNat? with
+    | none =>
+      simp only [headerCounted_result, hv']
+      omega
+    | some numVars =>
+      cases hm' : m.toNat? with
+      | none =>
+        simp only [headerCounted_result, hv', hm']
+        omega
+      | some numClauses =>
+        have hb := readTokensDecimalCounted_cost numVars [] [] _ width hs
+        simp only [headerCounted_result, hv', hm']
+        omega
+  · simp
+
+
+
+/-- Charge each splitter input visit and each element copied out of the accumulator.
+The extra unit per emitted segment covers its list entry. -/
+private def splitCounted (sep : Char → Bool) : List Char → List Char → List (List Char) × Nat
+  | [], acc => ([acc.reverse], acc.length + 1)
+  | c :: cs, acc =>
+    if sep c then
+      let rest := splitCounted sep cs []
+      (acc.reverse :: rest.1, rest.2 + acc.length + 2)
+    else
+      let rest := splitCounted sep cs (c :: acc)
+      (rest.1, rest.2 + 1)
+
+private theorem splitCounted_result (sep : Char → Bool) (cs acc : List Char) :
+    (splitCounted sep cs acc).1 = List.splitOnPPrepend sep cs acc := by
+  induction cs generalizing acc with
+  | nil => rfl
+  | cons c cs ih =>
+    by_cases h : sep c = true <;> simp [splitCounted, List.splitOnPPrepend, h, ih]
+
+private theorem splitCounted_cost (sep : Char → Bool) (cs acc : List Char) :
+    (splitCounted sep cs acc).2 ≤ 2 * cs.length + acc.length + 1 := by
+  induction cs generalizing acc with
+  | nil => simp [splitCounted]
+  | cons c cs ih =>
+    simp only [splitCounted, List.length_cons]
+    split
+    · have hr := ih []
+      simp only [List.length_nil] at hr
+      omega
+    · have hr := ih (c :: acc)
+      simp only [List.length_cons] at hr
+      omega
+
+private theorem splitPrepend_segments (sep : Char → Bool) (cs acc : List Char) :
+    (List.splitOnPPrepend sep cs acc).length ≤ cs.length + 1 := by
+  induction cs generalizing acc with
+  | nil => simp [List.splitOnPPrepend]
+  | cons c cs ih =>
+    by_cases h : sep c = true
+    · simpa [List.splitOnPPrepend, h] using Nat.succ_le_succ (ih [])
+    · simpa [List.splitOnPPrepend, h] using Nat.le_succ_of_le (ih (c :: acc))
+
+private def tokenRowCounted (row : List Char) : List String × Nat :=
+  let stripped := row.filter (· != '\r')
+  let split := splitCounted (fun c => c == ' ' || c == '\t') stripped []
+  let nonempty := split.1.filter (fun word => !word.isEmpty)
+  (nonempty.map String.ofList,
+    row.length + 2 * split.2 + split.1.length + nonempty.length + 4 * nonempty.flatten.length + 1)
+
+private theorem tokenRowCounted_result (row : List Char) :
+    (tokenRowCounted row).1 = (tokenChars row).map String.ofList := by
+  simp only [tokenRowCounted, tokenChars, splitCounted_result, List.splitOnP]
+
+private theorem tokenRowCounted_cost (row : List Char) :
+    (tokenRowCounted row).2 ≤ 11 * row.length + 5 := by
+  let stripped := row.filter (· != '\r')
+  let sep := fun c : Char => c == ' ' || c == '\t'
+  let split := splitCounted sep stripped []
+  let nonempty := split.1.filter (fun word => !word.isEmpty)
+  have hstrip : stripped.length ≤ row.length := List.length_filter_le _ _
+  have hsplit : split.2 ≤ 2 * stripped.length + 1 := by
+    simpa [split] using splitCounted_cost sep stripped []
+  have hseg : split.1.length ≤ stripped.length + 1 := by
+    simpa [split, splitCounted_result] using splitPrepend_segments sep stripped []
+  have hnon : nonempty.length ≤ split.1.length := List.length_filter_le _ _
+  have hflat : nonempty.flatten.length ≤ stripped.length := by
+    have aux (xs : List (List Char)) : (xs.filter fun word => !word.isEmpty).flatten = xs.flatten := by
+      induction xs with
+      | nil => rfl
+      | cons x xs ih => cases x <;> simp [ih]
+    simp only [nonempty, aux, split, splitCounted_result]
+    exact split_flatten_length_le sep stripped
+  change row.length + 2 * split.2 + split.1.length + nonempty.length +
+    4 * nonempty.flatten.length + 1 ≤ _
+  omega
+
+private def tokenRowsCounted : List (List Char) → List (List String) × Nat
+  | [] => ([], 0)
+  | row :: rest =>
+    let one := tokenRowCounted row
+    let many := tokenRowsCounted rest
+    if !one.1.isEmpty && one.1.head? != some "c" then
+      (one.1 :: many.1, one.2 + many.2 + 3)
+    else (many.1, one.2 + many.2 + 3)
+
+private theorem tokenRowsCounted_result (rows : List (List Char)) :
+    (tokenRowsCounted rows).1 =
+      (((rows.map tokenChars).map fun row => row.map String.ofList).filter
+        (fun xs => !xs.isEmpty && xs.head? != some "c")) := by
+  induction rows with
+  | nil => rfl
+  | cons row rest ih =>
+    simp only [tokenRowsCounted, tokenRowCounted_result, List.map_cons, List.filter_cons]
+    split <;> simp_all
+
+private theorem tokenRowsCounted_cost (rows : List (List Char)) :
+    (tokenRowsCounted rows).2 ≤ 11 * rows.flatten.length + 8 * rows.length := by
+  induction rows with
+  | nil => simp [tokenRowsCounted]
+  | cons row rest ih =>
+    have hr := tokenRowCounted_cost row
+    simp only [tokenRowsCounted, List.flatten_cons, List.length_append, List.length_cons]
+    split <;> omega
+
+/-- Lexer charge in a scan-and-copy model. UTF-8 decoding is charged per
+input byte and encoding token characters is charged up to four bytes each. -/
+def linesCounted (input : String) : List (List String) × Nat :=
+  let split := splitCounted (· == '\n') input.toList []
+  let rows := tokenRowsCounted split.1
+  (rows.1, 2 * input.utf8ByteSize + split.2 + rows.2)
+
+theorem linesCounted_result (input : String) : (linesCounted input).1 = lines input := by
+  simp only [linesCounted, tokenRowsCounted_result, splitCounted_result, lines, List.splitOn, List.splitOnP]
+
+theorem linesCounted_cost (input : String) :
+    (linesCounted input).2 ≤ 23 * input.utf8ByteSize + 9 := by
+  let sep := fun c : Char => c == '\n'
+  let split := splitCounted sep input.toList []
+  have hs : split.2 ≤ 2 * input.toList.length + 1 := by
+    simpa [split] using splitCounted_cost sep input.toList []
+  have hseg : split.1.length ≤ input.toList.length + 1 := by
+    simpa [split, splitCounted_result] using splitPrepend_segments sep input.toList []
+  have hflat : split.1.flatten.length ≤ input.toList.length := by
+    rw [show split.1 = input.toList.splitOnP sep from splitCounted_result sep input.toList []]
+    exact split_flatten_length_le sep input.toList
+  have hr := tokenRowsCounted_cost split.1
+  have hb := chars_le_utf8Bytes input
+  change 2 * input.utf8ByteSize + split.2 + (tokenRowsCounted split.1).2 ≤ _
+  omega
+
+
+
+private theorem Decodes.literal_index_lt {numVars : Nat} {pending values : List Int} {rows : CNF}
+    (h : Decodes numVars pending values rows)
+    (hv : ∀ x ∈ pending, x ≠ 0 ∧ x.natAbs ≤ numVars) :
+    ∀ row ∈ rows, ∀ lit ∈ row, lit.1 < numVars := by
+  induction h with
+  | done => simp
+  | zero _ ih =>
+    intro row hr lit hl
+    rcases List.mem_cons.mp hr with e | hr
+    · subst row
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hl
+      have ⟨hn, hb⟩ := hv x hx
+      have ha : 0 < x.natAbs := Nat.pos_of_ne_zero (fun hz => hn (Int.natAbs_eq_zero.mp hz))
+      change x.natAbs - 1 < numVars
+      omega
+    · exact ih (by simp) row hr lit hl
+  | literal hn hb _ ih =>
+    exact ih (by
+      intro y hy
+      rcases List.mem_append.mp hy with hy | hy
+      · exact hv y hy
+      · have he := List.mem_singleton.mp hy
+        subst y
+        exact ⟨hn, hb⟩)
+
+/-- The variable count declared in a DIMACS header does not become a
+dense allocation. Each parsed variable label has a representation bounded
+by the size of the input text, even if the header uses very large labels. -/
+theorem parsedLiteralBits (input : String) (f : CNF) (hp : parseDimacs input = .ok f) :
+    ∀ row ∈ f, ∀ lit ∈ row, lit.1 < 2^(4 * input.utf8ByteSize + 1) := by
+  obtain ⟨n, count, v, m, body, values, hlines, hv, hm, hvalues, hdec, hcount⟩ :=
+    parseDimacs_sound input f hp
+  have ht := lines_char_count input
+  rw [hlines] at ht
+  simp only [List.flatten_cons, List.cons_append, List.nil_append, List.flatMap_cons,
+    List.length_append] at ht
+  have hchars := chars_le_utf8Bytes input
+  have htoken : v.toList.length ≤ input.utf8ByteSize := by omega
+  have hnum := decimalNatCounted_width v.toList n (show (headerCounted v).1 = some n by simpa using hv)
+  have hbound := Nat.lt_of_lt_of_le hnum
+    (Nat.pow_le_pow_right (by decide : 0 < (2 : Nat)) (show
+      4 * v.toList.length + 1 ≤ 4 * input.utf8ByteSize + 1 by omega))
+  intro row hr lit hl
+  exact Nat.lt_trans (hdec.literal_index_lt (by simp) row hr lit hl) hbound
+
 
 end GuardedPooling.Dimacs

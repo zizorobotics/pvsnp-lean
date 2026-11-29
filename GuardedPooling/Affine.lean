@@ -511,7 +511,7 @@ theorem coordinates_exact (basis : Basis) (w tag : Word) (n k : Nat) (s t : Env)
 
 def rank (words : List Word) : Nat := (spanBasis words).length
 
-private def intersectStep (state : Basis × Basis) (w : Word) : Basis × Basis :=
+def intersectStep (state : Basis × Basis) (w : Word) : Basis × Basis :=
     let (union, shared) := state
     let (union, r) := insert union ⟨w, w⟩
     (union, if r.vector == 0 then (insert shared ⟨r.tag, 0⟩).1 else shared)
@@ -1293,6 +1293,31 @@ theorem canonicalInput_exact (input : CNF) (s : Env) :
     simp [canonicalInput, Models]
   exact hm.trans ((foldComplements_exact _ _ _).trans (sortedCNF_exact _ _))
 
+
+theorem extractParities_equations_le (f : CNF) :
+    (extractParities f).2.length ≤ 2 * f.length := by
+  have bucket (xs : List Nat) (b : Bool) : (extractBucket f xs b).2.length ≤ 1 := by
+    dsimp only [extractBucket]
+    split <;> simp
+  have each (xs : List Nat) : (extractScope f xs).2.length ≤ 2 := by
+    unfold extractScope
+    split
+    · simp
+    · simpa [ParitySystem.combine] using Nat.add_le_add (bucket xs false) (bucket xs true)
+  have fold (scopes : List (List Nat)) :
+      ((scopes.map (extractScope f)).foldr ParitySystem.combine ([], [])).2.length ≤
+        2 * scopes.length := by
+    induction scopes with
+    | nil => simp
+    | cons xs rest ih =>
+      have hx := each xs
+      simp only [List.map_cons, List.foldr_cons, ParitySystem.combine, List.length_append,
+        List.length_cons]
+      omega
+  exact Nat.le_trans (fold _) (Nat.mul_le_mul_left 2
+    (by simpa only [List.length_map] using eraseDups_length_le (f.map scope)))
+
+
 def occurringVars (f : CNF) : List Nat :=
   (f.flatMap scope).eraseDups.mergeSort (· ≤ ·)
 
@@ -1403,6 +1428,30 @@ theorem preprocess_sizes (input : CNF) (n : Nat) (rows : Formula)
         exact Nat.le_trans hs (Nat.le_trans (extractParities_rows_le f)
           (Nat.mul_le_mul (Nat.mul_le_mul_left _ (canonicalInput_length input)) (canonicalInput_length input)))
 
+theorem canonical_dimension_le (input : CNF)
+    (hsorted : ∀ r ∈ sortedCNF input, r.length ≤ 3) :
+    (occurringVars (canonicalInput input)).length ≤ 3 * input.length := by
+  let f := canonicalInput input
+  let vars := occurringVars f
+  have hwidth : ∀ r ∈ f, r.length ≤ 3 := by
+    intro r hr
+    have hm : r ∈ foldComplements (sortedCNF input).length (sortedCNF input) :=
+      List.mem_mergeSort.mp hr
+    exact foldComplements_width _ _ _ hsorted r hm
+  have sumWidth (cs : CNF) (h : ∀ r ∈ cs, r.length ≤ 3) :
+      (cs.flatMap scope).length ≤ 3 * cs.length := by
+    induction cs with
+    | nil => simp
+    | cons r rs ih =>
+      have hr := h r (by simp)
+      have ht := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+      simp only [List.flatMap_cons, List.length_append, List.length_cons, scope, List.length_map]
+      omega
+  have hv : vars.length ≤ (f.flatMap scope).length := by
+    simpa [vars, occurringVars] using eraseDups_length_le (f.flatMap scope)
+  exact Nat.le_trans hv (Nat.le_trans (sumWidth f hwidth)
+    (Nat.mul_le_mul_left _ (canonicalInput_length input)))
+
 theorem preprocess_dimension_le (input : CNF) (n : Nat) (rows : Formula)
     (h : preprocess input = .ok (.residual n rows)) : n ≤ 3 * input.length := by
   let f := canonicalInput input
@@ -1438,24 +1487,115 @@ theorem preprocess_dimension_le (input : CNF) (n : Nat) (rows : Formula)
       cases h
     · intro r hr
       exact Nat.le_of_not_gt (fun hgt => hc (List.any_eq_true.mpr ⟨r, hr, by simp [hgt]⟩))
-  have hwidth : ∀ r ∈ f, r.length ≤ 3 := by
-    intro r hr
-    have hm : r ∈ foldComplements (sortedCNF input).length (sortedCNF input) :=
-      List.mem_mergeSort.mp hr
-    exact foldComplements_width _ _ _ hsorted r hm
-  have sumWidth (cs : CNF) (h : ∀ r ∈ cs, r.length ≤ 3) :
-      (cs.flatMap scope).length ≤ 3 * cs.length := by
-    induction cs with
-    | nil => simp
-    | cons r rs ih =>
-      have hr := h r (by simp)
-      have ht := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
-      simp only [List.flatMap_cons, List.length_append, List.length_cons, scope, List.length_map]
-      omega
   rw [hn]
-  have hv : vars.length ≤ (f.flatMap scope).length := by
-    simpa [vars, occurringVars] using eraseDups_length_le (f.flatMap scope)
-  exact Nat.le_trans hv (Nat.le_trans (sumWidth f hwidth)
-    (Nat.mul_le_mul_left _ (canonicalInput_length input)))
+  exact canonical_dimension_le input hsorted
+
+
+private def clauseLookupVisits (clause : Clause) : CNF → Nat
+  | [] => 0
+  | row :: rows => if row == clause then 1 else 1 + clauseLookupVisits clause rows
+
+private theorem clauseLookupVisits_le (clause : Clause) (rows : CNF) :
+    clauseLookupVisits clause rows ≤ rows.length := by
+  induction rows with
+  | nil => simp [clauseLookupVisits]
+  | cons r rs ih =>
+    simp only [clauseLookupVisits, List.length_cons]
+    split <;> first | omega | (dsimp only; omega)
+
+private def parityCheckVisits (bucket : CNF) : CNF → Nat
+  | [] => 0
+  | row :: rows =>
+    clauseLookupVisits row bucket + (if bucket.contains row then parityCheckVisits bucket rows else 0)
+
+private theorem parityCheckVisits_le (bucket rows : CNF) :
+    parityCheckVisits bucket rows ≤ rows.length * bucket.length := by
+  induction rows with
+  | nil => simp [parityCheckVisits]
+  | cons r rs ih =>
+    have hr := clauseLookupVisits_le r bucket
+    simp only [parityCheckVisits, List.length_cons, Nat.succ_mul]
+    split <;> first | omega | (dsimp only; omega)
+
+private theorem parityRows_count (vars : List Nat) (bit : Bool) :
+    (parityRows vars bit).length ≤ 2^vars.length := by
+  induction vars generalizing bit with
+  | nil => cases bit <;> decide
+  | cons v vs ih =>
+    simp only [parityRows, List.length_append, List.length_map, List.length_cons, Nat.pow_succ]
+    have hf := ih bit
+    have ht := ih (!bit)
+    omega
+
+private def scopeScanVisits (f : CNF) (vars : List Nat) : Nat :=
+  if vars.isEmpty then f.length
+  else
+    let scan := fun bit => parityCheckVisits (parityBucket f vars bit) (parityRows vars bit)
+    f.length + scan false + f.length + scan true
+
+private theorem scopeScanVisits_le (f : CNF) (vars : List Nat) (hv : vars.length ≤ 3) :
+    scopeScanVisits f vars ≤ 18 * f.length := by
+  have bound (bit : Bool) : parityCheckVisits (parityBucket f vars bit) (parityRows vars bit) ≤
+      8 * f.length := by
+    have hsize := Nat.le_trans (parityRows_count vars bit)
+      (Nat.pow_le_pow_right (by decide : 0 < (2 : Nat)) hv)
+    exact Nat.le_trans (parityCheckVisits_le _ _)
+      (Nat.mul_le_mul hsize (List.length_filter_le _ _))
+  have hf := bound false
+  have ht := bound true
+  unfold scopeScanVisits
+  split <;> first | omega | (dsimp only; omega)
+
+/-- Predicate visits in bucket scans and clause equality probes in the
+parity-completeness tests. The charge follows the short-circuit tests;
+scope deduplication and pattern construction are separate work. -/
+def parityScanVisits (f : CNF) : Nat :=
+  (((f.map scope).eraseDups).map (scopeScanVisits f)).sum
+
+theorem parityScanVisits_le (f : CNF) (h : ∀ row ∈ f, row.length ≤ 3) :
+    parityScanVisits f ≤ 18 * f.length^2 := by
+  have aux (vars : List (List Nat)) (hw : ∀ xs ∈ vars, xs.length ≤ 3) :
+      (vars.map (scopeScanVisits f)).sum ≤ vars.length * (18 * f.length) := by
+    induction vars with
+    | nil => simp
+    | cons v vs ih =>
+      have hv := scopeScanVisits_le f v (hw v (by simp))
+      have ht := ih (fun xs hm => hw xs (List.mem_cons_of_mem _ hm))
+      simp only [List.map_cons, List.sum_cons, List.length_cons]
+      rw [Nat.add_mul, Nat.one_mul]
+      omega
+  let scopes := (f.map scope).eraseDups
+  have hscope : ∀ xs ∈ scopes, xs.length ≤ 3 := by
+    intro xs hx
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp (List.mem_eraseDups.mp hx)
+    simpa [scope] using h r hr
+  have hs : scopes.length ≤ f.length := by
+    simpa [scopes] using eraseDups_length_le (f.map scope)
+  have he := Nat.mul_le_mul_right (18 * f.length) hs
+  calc
+    parityScanVisits f ≤ scopes.length * (18 * f.length) := aux scopes hscope
+    _ ≤ f.length * (18 * f.length) := he
+    _ = _ := by rw [Nat.pow_two]; ac_rfl
+
+/-- Parity scans only run after the solver's canonical width gate passes. -/
+def preprocessingParityVisits (input : CNF) : Nat :=
+  if (sortedCNF input).any (fun row => row.length > 3) then 0
+  else parityScanVisits (canonicalInput input)
+
+theorem preprocessingParityVisits_le (input : CNF) :
+    preprocessingParityVisits input ≤ 18 * input.length^2 := by
+  unfold preprocessingParityVisits
+  split
+  · exact Nat.zero_le _
+  · rename_i hgate
+    have hsorted : ∀ r ∈ sortedCNF input, r.length ≤ 3 := by
+      intro r hr
+      exact Nat.le_of_not_gt (fun hgt => hgate (List.any_eq_true.mpr ⟨r, hr, by simp [hgt]⟩))
+    have hwidth : ∀ r ∈ canonicalInput input, r.length ≤ 3 := by
+      intro r hr
+      exact foldComplements_width _ _ _ hsorted r (List.mem_mergeSort.mp hr)
+    exact Nat.le_trans (parityScanVisits_le _ hwidth)
+      (Nat.mul_le_mul_left _ (Nat.pow_le_pow_left (canonicalInput_length input) 2))
+
 
 end GuardedPooling.Affine

@@ -475,7 +475,7 @@ theorem taggedBasis_tag_width (words : List Word) :
         (fun x hm => hx x (List.mem_cons_of_mem _ hm))
   exact each words.zipIdx [] (by simp) (fun p hp => by simpa using List.snd_lt_of_mem_zipIdx hp)
 
-private theorem coordinates_list_width (basis : Basis) (words out : List Word) (width : Nat)
+theorem coordinates_list_width (basis : Basis) (words out : List Word) (width : Nat)
     (h : words.mapM (coordinates basis) = .ok out)
     (hb : ∀ p ∈ basis, p.2.tag < 2 ^ width) :
     out.length = words.length ∧ ∀ v ∈ out, v < 2 ^ width := by
@@ -555,7 +555,7 @@ theorem compatiblePairs_bound (left right : List Word) (lhs rhs : Word → Word)
     have h := List.length_filter_le (p := fun y => lhs a == rhs y) (l := right)
     omega
 
-private def joinCandidates (a b : Message) (cut : List Word) : Except String (List Word) := do
+def joinCandidates (a b : Message) (cut : List Word) : Except String (List Word) := do
   let common := intersection a.boundary b.boundary
   let lhs ← common.mapM (coordinates (taggedBasis a.boundary))
   let rhs ← common.mapM (coordinates (taggedBasis b.boundary))
