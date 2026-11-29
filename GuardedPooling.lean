@@ -10,3 +10,4 @@ import GuardedPooling.Dimacs
 import GuardedPooling.InputSolver
 import GuardedPooling.Partial
 import GuardedPooling.Frontier
+import GuardedPooling.Unrestricted

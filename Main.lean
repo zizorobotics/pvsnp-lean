@@ -49,6 +49,7 @@ private def usage : String :=
   "lake exe guarded-pooling --dimacs PATH     Solve a canonical guarded-grid DIMACS file.\n" ++
   "lake exe guarded-pooling --partial MAX_EXCEPTIONS PATH   Solve a guarded grid with a bounded unguarded suffix.\n" ++
   "lake exe guarded-pooling --frontier MAX_BAG_WIDTH PATH   Solve strict 3-CNF of bounded frontier width in the given clause order.\n" ++
+  "lake exe guarded-pooling --3sat PATH   Decide unrestricted 3-CNF using exact branching when needed.\n" ++
   "lake exe guarded-pooling --affine FACTOR PATH   Run the experimental affine rank-bounded solver.\n" ++
   "Canonical layout: in-order grid rows, optional padded challenges, and consecutive block offsets.\n" ++
   "Use lake build to check the Lean proofs."
@@ -84,6 +85,18 @@ def main (args : List String) : IO UInt32 := do
       | some d => IO.println s!"{showVerdict d.result} | {f.length} clauses | bag width cap {cap}"; pure 0
       | none => IO.println s!"OUTSIDE_FRONTIER_FAMILY | bag width cap {cap}"; pure 2
     | .error msg => IO.eprintln msg; pure 1
+  | ["--3sat", path] =>
+    let input ← IO.FS.readFile path
+    match parseDimacs input with
+    | .error msg => IO.eprintln msg; pure 1
+    | .ok f =>
+      if !f.all (fun row => row.length <= 3) then
+        IO.eprintln "Expected at most three literals per clause"
+        pure 1
+      else
+        let d := Unrestricted.decide input.utf8ByteSize f
+        IO.println s!"{showVerdict d.result} | {f.length} clauses"
+        pure 0
   | ["--affine", factor, path] =>
     let some c := factor.toNat? | throw (IO.userError "FACTOR must be a natural number")
     let input ← IO.FS.readFile path
