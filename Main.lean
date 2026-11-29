@@ -48,6 +48,7 @@ private def usage : String :=
   "lake exe guarded-pooling --grid SIDE BLOCKS sat|unsat\n" ++
   "lake exe guarded-pooling --dimacs PATH     Solve a canonical guarded-grid DIMACS file.\n" ++
   "lake exe guarded-pooling --partial MAX_EXCEPTIONS PATH   Solve a guarded grid with a bounded unguarded suffix.\n" ++
+  "lake exe guarded-pooling --frontier MAX_BAG_WIDTH PATH   Solve strict 3-CNF of bounded frontier width in the given clause order.\n" ++
   "lake exe guarded-pooling --affine FACTOR PATH   Run the experimental affine rank-bounded solver.\n" ++
   "Canonical layout: in-order grid rows, optional padded challenges, and consecutive block offsets.\n" ++
   "Use lake build to check the Lean proofs."
@@ -74,6 +75,14 @@ def main (args : List String) : IO UInt32 := do
       match Partial.classify k f with
       | some d => IO.println s!"{showVerdict d.result} | {f.length} clauses | exception cap {k}"; pure 0
       | none => IO.println s!"OUTSIDE_PARTIAL_FAMILY | exception cap {k}"; pure 2
+    | .error msg => IO.eprintln msg; pure 1
+  | ["--frontier", width, path] =>
+    let some cap := width.toNat? | throw (IO.userError "MAX_BAG_WIDTH must be a natural number")
+    match parseDimacs (← IO.FS.readFile path) with
+    | .ok f =>
+      match Frontier.classify cap f with
+      | some d => IO.println s!"{showVerdict d.result} | {f.length} clauses | bag width cap {cap}"; pure 0
+      | none => IO.println s!"OUTSIDE_FRONTIER_FAMILY | bag width cap {cap}"; pure 2
     | .error msg => IO.eprintln msg; pure 1
   | ["--affine", factor, path] =>
     let some c := factor.toNat? | throw (IO.userError "FACTOR must be a natural number")
