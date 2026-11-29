@@ -76,6 +76,7 @@ private def usage : String :=
   "lake exe guarded-pooling                   Run Lean demos and audit the historical benchmark counts.\n" ++
   "lake exe guarded-pooling --grid SIDE BLOCKS sat|unsat\n" ++
   "lake exe guarded-pooling --dimacs PATH     Solve a canonical guarded-grid DIMACS file.\n" ++
+  "lake exe guarded-pooling --affine FACTOR PATH   Run the experimental affine rank-bounded solver.\n" ++
   "Canonical layout: in-order grid rows, optional padded challenges, and consecutive block offsets.\n" ++
   "Use lake build to check the Lean proofs."
 
@@ -93,5 +94,15 @@ def main (args : List String) : IO UInt32 := do
   | ["--dimacs", path] =>
     match parseDimacs (← IO.FS.readFile path) with
     | .ok f => runFormula f
+    | .error msg => IO.eprintln msg; pure 1
+  | ["--affine", factor, path] =>
+    let some c := factor.toNat? | throw (IO.userError "FACTOR must be a natural number")
+    let input ← IO.FS.readFile path
+    let cap := c * (8 * input.utf8ByteSize + 1).log2
+    match (parseDimacs input).bind (Affine.solve · cap) with
+    | .ok .outside => IO.println s!"OUTSIDE_CLASS | rank cap {cap}"; pure 2
+    | .ok (.verdict b nodes) =>
+      IO.println s!"{showVerdict b} | {nodes} plan nodes | rank cap {cap}"
+      pure 0
     | .error msg => IO.eprintln msg; pure 1
   | _ => IO.eprintln usage; pure 1
