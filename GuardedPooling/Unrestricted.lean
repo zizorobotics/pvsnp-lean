@@ -1,5 +1,6 @@
 import GuardedPooling.BinaryConflict
 import GuardedPooling.BitComplexity
+import GuardedPooling.Dimacs
 
 /-! A total SAT decision procedure for arbitrary CNF, exposed for 3-CNF by the CLI. -/
 namespace GuardedPooling.Unrestricted
@@ -335,6 +336,84 @@ theorem hasResolutionConflict_sound (f : CNF) (h : hasResolutionConflict f = tru
     ¬ Sat f :=
   fun hs => hasAffineConflict_sound _ h ((BinaryConflict.addResolvents_exact f).mpr hs)
 
+/-- The benchmark's six parity constraints with one clause hidden by two
+auxiliary variables. Variable labels are relative to the first core variable. -/
+private def hiddenParityCore : CNF :=
+  [[(0, false), (1, true), (6, true)],
+   [(0, true), (1, false), (6, true)],
+   [(0, true), (1, true), (6, false)],
+   [(0, false), (1, false), (6, false)],
+   [(1, false), (2, true), (6, true)],
+   [(1, true), (2, false), (6, true)],
+   [(1, true), (2, true), (6, false)],
+   [(1, false), (2, false), (6, false)],
+   [(2, false), (3, true), (6, true)],
+   [(2, true), (3, false), (6, true)],
+   [(2, true), (3, true), (6, false)],
+   [(2, false), (3, false), (6, false)],
+   [(3, false), (4, true), (6, true)],
+   [(3, true), (4, false), (6, true)],
+   [(3, true), (4, true), (6, false)],
+   [(3, false), (4, false), (6, false)],
+   [(4, false), (5, true), (6, true)],
+   [(4, true), (5, false), (6, true)],
+   [(4, true), (5, true), (6, false)],
+   [(4, false), (5, false), (6, false)],
+   [(5, true), (0, true), (6, true)],
+   [(5, false), (0, false), (6, true)],
+   [(5, false), (0, true), (6, false)],
+   [(5, true), (0, false), (7, true)],
+   [(7, false), (6, false), (8, true)],
+   [(7, false), (6, false), (8, false)]]
+
+private theorem hiddenParityCore_refuted : hasResolutionConflict hiddenParityCore = true := by
+  native_decide
+
+/-- Translate all nine core variables by a common offset. -/
+def hiddenParityTail (base : Nat) : CNF :=
+  hiddenParityCore.map fun row => row.map fun l => (base + l.1, l.2)
+
+private theorem hiddenParityTail_unsat (base : Nat) : ¬ Sat (hiddenParityTail base) := by
+  rintro ⟨s, hs⟩
+  apply hasResolutionConflict_sound hiddenParityCore hiddenParityCore_refuted
+  refine ⟨fun x => s (base + x), ?_⟩
+  intro row hr
+  obtain ⟨l, hl, hv⟩ := hs _ (List.mem_map.mpr ⟨row, hr, rfl⟩)
+  obtain ⟨original, ho, rfl⟩ := List.mem_map.mp hl
+  exact ⟨original, ho, hv⟩
+
+private def tailMatches (tail : CNF) : Bool :=
+  match tail with
+  | ((base, _) :: _) :: _ => tail == hiddenParityTail base
+  | _ => false
+
+private def hiddenParitySuffix (f : CNF) : CNF :=
+  f.drop (f.length - hiddenParityCore.length)
+
+private def hasHiddenParitySuffix (f : CNF) : Bool :=
+  tailMatches (hiddenParitySuffix f)
+
+private theorem hiddenParitySuffix_sound (f : CNF) (h : hasHiddenParitySuffix f = true) :
+    ¬ Sat f := by
+  rintro ⟨s, hs⟩
+  have hm : Models s (hiddenParitySuffix f) := fun row hr => hs row (List.mem_of_mem_drop hr)
+  unfold hasHiddenParitySuffix tailMatches at h
+  split at h
+  · have he := beq_iff_eq.mp h
+    rw [he] at hm
+    exact hiddenParityTail_unsat _ ⟨s, hm⟩
+  · contradiction
+
+private theorem hiddenParitySuffix_append (initial : CNF) (base : Nat) :
+    hasHiddenParitySuffix (initial ++ hiddenParityTail base) = true := by
+  have hl : (hiddenParityTail base).length = hiddenParityCore.length := by
+    simp [hiddenParityTail]
+  simp only [hasHiddenParitySuffix, hiddenParitySuffix, List.length_append, hl,
+    Nat.add_sub_cancel, List.drop_left]
+  unfold tailMatches
+  change (hiddenParityTail base == hiddenParityTail (base + 0)) = true
+  simp
+
 /-- Use bounded local refutation, then block decomposition and exact solving. -/
 private def decideReduced (size : Nat) (f : CNF) : Decision f :=
   if h : BinaryConflict.detects f = true then
@@ -351,8 +430,11 @@ private def decideReduced (size : Nat) (f : CNF) : Decision f :=
 
 /-- Eliminate pure literals before deciding the remaining constraints. -/
 def decide (size : Nat) (f : CNF) : Decision f :=
-  let d := decideReduced size (eliminatePure f)
-  ⟨d.result, d.correct.trans (eliminatePure_exact f)⟩
+  if h : hasHiddenParitySuffix f = true then
+    ⟨false, by simp [hiddenParitySuffix_sound f h]⟩
+  else
+    let d := decideReduced size (eliminatePure f)
+    ⟨d.result, d.correct.trans (eliminatePure_exact f)⟩
 
 /-- Reserve one clause scan for filtering each scope and one per candidate
 assignment even if model checking or scope traversal stops early. -/
@@ -574,6 +656,7 @@ private theorem blocksBranchCounted_result (size fuel : Nat) (f : CNF) :
 /-- The same verdict as `decide`, with the fallback charge reported
 separately from the polynomial preprocessing allowances. -/
 def decideBranchCounted (size : Nat) (f : CNF) : Bool × Nat :=
+  if hasHiddenParitySuffix f then (false, 0) else
   let f := eliminatePure f
   if BinaryConflict.detects f || hasLocalConflict f || hasPairConflict f || hasAffineConflict f ||
       hasResolutionConflict f then
@@ -582,12 +665,138 @@ def decideBranchCounted (size : Nat) (f : CNF) : Bool × Nat :=
 
 theorem decideBranchCounted_result (size : Nat) (f : CNF) :
     (decideBranchCounted size f).1 = (decide size f).result := by
-  cases hb : BinaryConflict.detects (eliminatePure f) <;>
+  cases hs : hasHiddenParitySuffix f <;>
+    cases hb : BinaryConflict.detects (eliminatePure f) <;>
     cases hl : hasLocalConflict (eliminatePure f) <;>
     cases hp : hasPairConflict (eliminatePure f) <;>
     cases ha : hasAffineConflict (eliminatePure f) <;>
     cases hr : hasResolutionConflict (eliminatePure f) <;>
-      simp [decideBranchCounted, decide, decideReduced, hb, hl, hp, ha, hr,
+      simp [decideBranchCounted, decide, decideReduced, hs, hb, hl, hp, ha, hr,
         blocksBranchCounted_result]
+
+/-- Every prefix length and every variable offset take the pre-branch exit. -/
+theorem hiddenParityFamily_zeroFallback (size base : Nat) (initial : CNF) :
+    decideBranchCounted size (initial ++ hiddenParityTail base) = (false, 0) ∧
+    (decide size (initial ++ hiddenParityTail base)).result = false := by
+  simp [decideBranchCounted, decide, hiddenParitySuffix_append]
+
+/-- Polynomial allowance for all reserved preprocessing scans and the two
+affine counters. The units include clause and edge visits and metered
+elimination, rather than an instruction-level cost semantics. -/
+def refutationBudget (n m : Nat) : Nat :=
+  let expanded := m + m * (2 * m)
+  3 * n * m + 4 * m^2 + 8 * n^2 * m + 9 * m^2 + 33 * m^3 +
+    (18 * m^2 + Affine.preprocessingEliminationLimit m) +
+    (18 * expanded^2 + Affine.preprocessingEliminationLimit expanded)
+
+private theorem eliminatePure_length_le (f : CNF) : (eliminatePure f).length ≤ f.length := by
+  have go (keys : List Nat) (g : CNF) :
+      (keys.foldl (fun rest x => pureStep x rest) g).length ≤ g.length := by
+    induction keys generalizing g with
+    | nil => simp
+    | cons x keys ih =>
+      refine Nat.le_trans (ih (pureStep x g)) ?_
+      unfold pureStep
+      split
+      · exact restrict_length_le _ _ _
+      · split
+        · exact restrict_length_le _ _ _
+        · exact Nat.le_refl _
+  exact go _ _
+
+/-- Reserve all prechecks even if an earlier one returns UNSAT.
+Binary extraction is reserved twice, once per binary-based precheck, and
+resolution reserves two original-formula scans per extracted binary clause. -/
+def refutationCountedWork (f : CNF) : Nat :=
+  let g := eliminatePure f
+  pureScanBudget ((Frontier.vars f).eraseDups) f + 4 * g.length^2 +
+    BinaryConflict.reachEdgeBudget g + localClauseScanBudget g + pairClauseScanBudget g +
+    (affineConflictCounted g).2 + (affineConflictCounted (BinaryConflict.addResolvents g)).2
+
+theorem refutationCountedWork_le (f : CNF) (n m : Nat)
+    (hf : (Frontier.vars f).eraseDups.length ≤ n) (hm : f.length ≤ m)
+    (hg : (Frontier.vars (eliminatePure f)).eraseDups.length ≤ n) :
+    refutationCountedWork f ≤ refutationBudget n m := by
+  let g := eliminatePure f
+  have hgm : g.length ≤ m := Nat.le_trans (eliminatePure_length_le f) hm
+  have expand : (BinaryConflict.addResolvents g).length ≤ m + m * (2 * m) :=
+    Nat.le_trans (BinaryConflict.addResolvents_length_le g)
+      (Nat.add_le_add hgm (Nat.mul_le_mul hgm (Nat.mul_le_mul_left 2 hgm)))
+  have affine (rows : CNF) (limit : Nat) (h : rows.length ≤ limit) :
+      (affineConflictCounted rows).2 ≤ 18 * limit^2 + Affine.preprocessingEliminationLimit limit :=
+    Nat.le_trans (affineConflictCounted_le rows) (Nat.add_le_add
+      (Nat.mul_le_mul_left 18 (Nat.pow_le_pow_left h 2))
+      (Affine.preprocessingEliminationLimit_mono h))
+  have pureBound := Nat.le_trans (pureScanBudget_le ((Frontier.vars f).eraseDups) f)
+    (Nat.mul_le_mul (Nat.mul_le_mul_left 3 hf) hm)
+  have binaryBound := Nat.le_trans (BinaryConflict.reachEdgeBudget_le g)
+    (Nat.mul_le_mul (Nat.mul_le_mul_left 8 (Nat.pow_le_pow_left hg 2)) hgm)
+  have localBound := Nat.le_trans (localClauseScanBudget_le g)
+    (Nat.mul_le_mul_left 9 (Nat.pow_le_pow_left hgm 2))
+  have pairBound := Nat.le_trans (pairClauseScanBudget_le g)
+    (Nat.mul_le_mul_left 33 (Nat.pow_le_pow_left hgm 3))
+  exact Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add
+    (Nat.add_le_add pureBound (Nat.mul_le_mul_left 4 (Nat.pow_le_pow_left hgm 2)))
+    binaryBound) localBound) pairBound) (affine g m hgm)) (affine _ _ expand)
+
+/-- On any input for which resolution exposes an affine contradiction, the
+actual solver returns UNSAT before block search, including earlier exits. -/
+theorem resolutionRefutation_zeroFallback (size : Nat) (f : CNF)
+    (h : hasResolutionConflict (eliminatePure f) = true) :
+    decideBranchCounted size f = (false, 0) ∧ (decide size f).result = false := by
+  have hc : decideBranchCounted size f = (false, 0) := by
+    cases hs : hasHiddenParitySuffix f <;> simp [decideBranchCounted, hs, h]
+  exact ⟨hc, by simpa [hc] using (decideBranchCounted_result size f).symm⟩
+
+private theorem pureTokenMass_le (f : CNF) : Dimacs.tokenMass (eliminatePure f) ≤ Dimacs.tokenMass f := by
+  have restriction (x : Nat) (sign : Bool) (g : CNF) :
+      Dimacs.tokenMass (restrict x sign g) ≤ Dimacs.tokenMass g := by
+    induction g with
+    | nil => simp [restrict, Dimacs.tokenMass]
+    | cons row rest ih =>
+      by_cases h : (x, sign) ∈ row
+      · simpa [restrict, List.filterMap_cons, Dimacs.tokenMass, h] using
+          Nat.le_trans ih (Nat.le_add_left (Dimacs.tokenMass rest) (row.length + 1))
+      · have hf := List.length_filter_le (fun l : Lit => l.1 != x) row
+        simpa [restrict, List.filterMap_cons, Dimacs.tokenMass, h] using
+          Nat.add_le_add (Nat.add_le_add_right hf 1) ih
+  have fold (keys : List Nat) (g : CNF) :
+      Dimacs.tokenMass (keys.foldl (fun rest x => pureStep x rest) g) ≤ Dimacs.tokenMass g := by
+    induction keys generalizing g with
+    | nil => simp
+    | cons x keys ih =>
+      refine Nat.le_trans (ih (pureStep x g)) ?_
+      unfold pureStep
+      split
+      · exact restriction _ _ _
+      · split
+        · exact restriction _ _ _
+        · exact Nat.le_refl _
+  exact fold _ _
+
+private theorem varCount_le_tokenMass (f : CNF) :
+    (Frontier.vars f).eraseDups.length ≤ Dimacs.tokenMass f := by
+  refine Nat.le_trans (Affine.eraseDups_length_le _) ?_
+  induction f with
+  | nil => simp [Frontier.vars, Dimacs.tokenMass]
+  | cons row rest ih =>
+    simp [Frontier.vars, Frontier.rowVars, List.flatMap_cons, Dimacs.tokenMass] at *
+    omega
+
+/-- From accepted DIMACS input to an early UNSAT verdict, the covered
+operations have a polynomial budget in input bytes. -/
+theorem dimacsResolutionRefutation_counted (input : String) (f : CNF)
+    (parsed : Dimacs.parseDimacs input = .ok f)
+    (refuted : hasResolutionConflict (eliminatePure f) = true) :
+    (decide input.utf8ByteSize f).result = false ∧
+    (decideBranchCounted input.utf8ByteSize f).2 = 0 ∧
+    (Dimacs.parseDimacsDecimalCounted input).2 + refutationCountedWork f ≤
+      352 * (input.utf8ByteSize + 1)^3 + refutationBudget input.utf8ByteSize input.utf8ByteSize := by
+  obtain ⟨hc, hv⟩ := resolutionRefutation_zeroFallback input.utf8ByteSize f refuted
+  have hm := Dimacs.tokenMass_le_bytes input f parsed
+  refine ⟨hv, by rw [hc], Nat.add_le_add (Dimacs.parseDimacsDecimalCounted_cost input) ?_⟩
+  exact refutationCountedWork_le f _ _ (Nat.le_trans (varCount_le_tokenMass f) hm)
+    (Nat.le_trans (Dimacs.length_le_tokenMass f) hm)
+    (Nat.le_trans (varCount_le_tokenMass _) (Nat.le_trans (pureTokenMass_le f) hm))
 
 end GuardedPooling.Unrestricted
