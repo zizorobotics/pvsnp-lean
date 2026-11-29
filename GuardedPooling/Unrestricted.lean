@@ -172,9 +172,123 @@ private def solveBlocks (size : Nat) : Nat → (f : CNF) → Decision f
       List.take_append_drop n f ▸ combine (f.take n) (f.drop n) (findCut_sound h)
         (solveBlocks size fuel (f.drop n)) (fun _ => solveBlocks size fuel (f.take n))
 
-/-- Use exact block decomposition before the frontier solver or branching. -/
+private def inScope (keys : List Nat) (row : Clause) : Bool :=
+  row.all fun l => keys.contains l.1
+
+private def scopeConflict (cap : Nat) (f : CNF) (keys : List Nat) : Bool :=
+  if keys.length > cap then false else
+    let sub := f.filter (inScope keys)
+    !((Frontier.assignments keys).any fun a => modelCheck (Frontier.asEnv a) sub)
+
+/-- Try each clause's variable scope, including clauses on subsets of that scope. -/
+def hasLocalConflict (f : CNF) : Bool :=
+  f.any fun row => scopeConflict 3 f (Frontier.rowVars row)
+
+private theorem scopeConflict_sound {cap : Nat} {f : CNF} {keys : List Nat}
+    (hr : scopeConflict cap f keys = true) : ¬ Sat f := by
+  simp only [scopeConflict] at hr
+  split at hr
+  · contradiction
+  · let sub := f.filter (inScope keys)
+    rintro ⟨s, hs⟩
+    have hsub : Models s sub := fun c hc => hs c (List.mem_filter.mp hc).1
+    have agree : ∀ c ∈ sub, ∀ l ∈ c, s l.1 = Frontier.asEnv (Frontier.project s keys) l.1 := by
+      intro c hc l hl
+      have hm : keys.contains l.1 = true := List.all_eq_true.mp (List.mem_filter.mp hc).2 l hl
+      exact (Frontier.asEnv_project s keys (List.contains_iff_mem.mp hm)).symm
+    have hv := (modelCheck_exact _ _).mpr ((models_congr _ _ _ agree).mp hsub)
+    have ha : (Frontier.assignments keys).any (fun a => modelCheck (Frontier.asEnv a) sub) = true :=
+      List.any_eq_true.mpr ⟨_, Frontier.project_mem_assignments s keys, hv⟩
+    have hn : (!((Frontier.assignments keys).any fun a => modelCheck (Frontier.asEnv a) sub)) = true :=
+      hr
+    simp [ha] at hn
+
+theorem hasLocalConflict_sound (f : CNF) (h : hasLocalConflict f = true) : ¬ Sat f := by
+  obtain ⟨_, _, hr⟩ := List.any_eq_true.mp h
+  exact scopeConflict_sound hr
+
+private def pairScope (left right : Clause) : List Nat :=
+  (Frontier.rowVars left ++ Frontier.rowVars right).eraseDups
+
+/-- Check unions of two clause scopes, with at most five distinct variables. -/
+def hasPairConflict (f : CNF) : Bool :=
+  f.any fun left => f.any fun right => scopeConflict 5 f (pairScope left right)
+
+theorem hasPairConflict_sound (f : CNF) (h : hasPairConflict f = true) : ¬ Sat f := by
+  obtain ⟨_, _, hl⟩ := List.any_eq_true.mp h
+  obtain ⟨_, _, hr⟩ := List.any_eq_true.mp hl
+  exact scopeConflict_sound hr
+
+/-- Use bounded local refutation, then block decomposition and exact solving. -/
 def decide (size : Nat) (f : CNF) : Decision f :=
-  solveBlocks size f.length f
+  if h : hasLocalConflict f = true then
+    ⟨false, by simp [hasLocalConflict_sound f h]⟩
+  else if h : hasPairConflict f = true then
+    ⟨false, by simp [hasPairConflict_sound f h]⟩
+  else solveBlocks size f.length f
+
+/-- Reserve one clause scan for filtering each scope and one per candidate
+assignment even if model checking or scope traversal stops early. -/
+def localClauseScanBudget (f : CNF) : Nat :=
+  (f.map fun row =>
+    if row.length > 3 then 0 else
+      f.length * ((Frontier.assignments (Frontier.rowVars row)).length + 1)).sum
+
+theorem localClauseScanBudget_le (f : CNF) :
+    localClauseScanBudget f ≤ 9 * f.length ^ 2 := by
+  have hb (rows : CNF) :
+      (rows.map fun row =>
+        if row.length > 3 then 0 else
+          f.length * ((Frontier.assignments (Frontier.rowVars row)).length + 1)).sum
+        ≤ rows.length * (f.length * 9) := by
+    induction rows with
+    | nil => simp
+    | cons row rest ih =>
+      simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
+      rw [Nat.add_comm (rest.length * (f.length * 9))]
+      refine Nat.add_le_add ?_ ih
+      split
+      · exact Nat.zero_le _
+      · rename_i h
+        apply Nat.mul_le_mul_left
+        rw [Frontier.assignments_length]
+        have hl : (Frontier.rowVars row).length ≤ 3 := by
+          simpa [Frontier.rowVars] using Nat.le_of_not_gt h
+        exact Nat.add_le_add_right (Nat.pow_le_pow_right (by decide) hl) 1
+  simpa [localClauseScanBudget, Nat.pow_two, Nat.mul_assoc, Nat.mul_comm, Nat.mul_left_comm] using hb f
+
+private def scopeClauseScanBudget (f : CNF) (keys : List Nat) : Nat :=
+  if keys.length > 5 then 0 else
+    f.length * ((Frontier.assignments keys).length + 1)
+
+private theorem scopeClauseScanBudget_le (f : CNF) (keys : List Nat) :
+    scopeClauseScanBudget f keys ≤ f.length * 33 := by
+  unfold scopeClauseScanBudget
+  split
+  · exact Nat.zero_le _
+  · rename_i h
+    apply Nat.mul_le_mul_left
+    rw [Frontier.assignments_length]
+    exact Nat.add_le_add_right (Nat.pow_le_pow_right (by decide) (Nat.le_of_not_gt h)) 1
+
+/-- Reserve the full filtering and model-check scans for every pair visited. -/
+def pairClauseScanBudget (f : CNF) : Nat :=
+  (f.map fun left => (f.map fun right => scopeClauseScanBudget f (pairScope left right)).sum).sum
+
+theorem pairClauseScanBudget_le (f : CNF) :
+    pairClauseScanBudget f ≤ 33 * f.length ^ 3 := by
+  have sumBound {α : Type} (xs : List α) (charge : α → Nat) (limit : Nat)
+      (h : ∀ x, charge x ≤ limit) : (xs.map charge).sum ≤ xs.length * limit := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simpa [Nat.add_mul, Nat.add_comm] using Nat.add_le_add (h x) ih
+  have inner (left : Clause) :
+      (f.map fun right => scopeClauseScanBudget f (pairScope left right)).sum
+        ≤ f.length * (f.length * 33) :=
+    sumBound f _ _ fun right => scopeClauseScanBudget_le f (pairScope left right)
+  simpa [Nat.pow_succ, Nat.mul_assoc, Nat.mul_comm, Nat.mul_left_comm, pairClauseScanBudget]
+    using sumBound f _ _ inner
 
 /-- Charge one unit per candidate cut, reserving all candidates even if the
 scan stops early. At each leaf add the counted work of the frontier attempt.
@@ -208,5 +322,141 @@ theorem blockCoverCost_le (size fuel : Nat) (f : CNF) :
           Nat.add_le_add_left (Nat.add_le_add (ih _) (ih _)) _
         _ = _ := by
           rw [← Nat.add_mul, hlength, hr, Nat.mul_add f.length _ 1, Nat.mul_one, Nat.add_comm]
+
+/-- Combined allowance for the counted preprocessing and table work in
+`decide`. Branching and the bit cost of individual operations are separate. -/
+theorem countedWorkBeforeBranching_le (size : Nat) (f : CNF) :
+    localClauseScanBudget f + pairClauseScanBudget f + blockCoverCost size f.length f
+      ≤ 9 * f.length ^ 2 + 33 * f.length ^ 3 +
+        f.length * (f.length + (size + 1) * (size + 2)) :=
+  Nat.add_le_add (Nat.add_le_add (localClauseScanBudget_le f) (pairClauseScanBudget_le f))
+    (blockCoverCost_le size f.length f)
+
+/-- Mirror the exact fallback's short-circuit order. Charge a call and one
+clause-list visit per row for each scan that the call starts. -/
+private def searchCounted : List Nat → CNF → Bool × Nat
+  | [], f => (modelCheck (fun _ => false) f, 1 + f.length)
+  | x :: keys, f =>
+    if f.isEmpty then (true, 1)
+    else if f.contains [] then (false, 1 + f.length)
+    else
+      let left := searchCounted keys (restrict x false f)
+      if left.1 then (true, 1 + 2 * f.length + left.2)
+      else
+        let right := searchCounted keys (restrict x true f)
+        (right.1, 1 + 3 * f.length + left.2 + right.2)
+
+private theorem searchCounted_result (keys : List Nat) (f : CNF) :
+    (searchCounted keys f).1 = search keys f := by
+  induction keys generalizing f with
+  | nil => rfl
+  | cons x keys ih =>
+    simp only [searchCounted, search]
+    split
+    · rfl
+    · split
+      · rfl
+      · split <;> rename_i h
+        · rw [ih] at h
+          simp [h]
+        · rw [ih] at h
+          simp [h, ih]
+
+private theorem restrict_length_le (x : Nat) (value : Bool) (f : CNF) :
+    (restrict x value f).length ≤ f.length :=
+  List.length_filterMap_le _ f
+
+private theorem searchCounted_le (keys : List Nat) (f : CNF) :
+    (searchCounted keys f).2 ≤ (2 ^ (keys.length + 1) - 1) * (1 + 3 * f.length) := by
+  induction keys generalizing f with
+  | nil => simp [searchCounted]; omega
+  | cons x keys ih =>
+    let nodes := 2 ^ (keys.length + 1) - 1
+    let toll := 1 + 3 * f.length
+    have hp : 0 < (2 : Nat) ^ (keys.length + 1) := Nat.pow_pos (by decide)
+    have hnodes : 2 ^ ((x :: keys).length + 1) - 1 = nodes + nodes + 1 := by
+      simp only [List.length_cons]
+      dsimp [nodes]
+      omega
+    have hb (value : Bool) : (searchCounted keys (restrict x value f)).2 ≤ nodes * toll := by
+      exact Nat.le_trans (ih _) (Nat.mul_le_mul_left _ (by
+        have h := restrict_length_le x value f
+        dsimp [toll]
+        omega))
+    rw [hnodes, Nat.add_mul, Nat.add_mul, Nat.one_mul]
+    have hl := hb false
+    have hr := hb true
+    dsimp [toll] at *
+    simp only [searchCounted]
+    split
+    · omega
+    · split
+      · omega
+      · split <;> omega
+
+/-- Verdict and reserved clause-list visits for a direct exact decision.
+Variable extraction and the bit cost of a visit are outside this counter. -/
+def decideCNFCounted (f : CNF) : Bool × Nat :=
+  searchCounted (Frontier.vars f).eraseDups f
+
+theorem decideCNFCounted_result (f : CNF) :
+    (decideCNFCounted f).1 = (decideCNF f).result :=
+  searchCounted_result _ _
+
+theorem decideCNFCounted_le (f : CNF) :
+    (decideCNFCounted f).2 ≤
+      (2 ^ ((Frontier.vars f).eraseDups.length + 1) - 1) * (1 + 3 * f.length) :=
+  searchCounted_le _ _
+
+private def leafBranchCounted (size : Nat) (f : CNF) : Bool × Nat :=
+  match Frontier.classify (size + 1).log2 f with
+  | some d => (d.result, 0)
+  | none => decideCNFCounted f
+
+private theorem leafBranchCounted_result (size : Nat) (f : CNF) :
+    (leafBranchCounted size f).1 = (decideWithFrontier size f).result := by
+  simp only [leafBranchCounted, decideWithFrontier]
+  split <;> simp [decideCNFCounted_result]
+
+private def blocksBranchCounted (size : Nat) : Nat → CNF → Bool × Nat
+  | 0, f => leafBranchCounted size f
+  | fuel + 1, f =>
+    match findCut f with
+    | none => leafBranchCounted size f
+    | some n =>
+      let right := blocksBranchCounted size fuel (f.drop n)
+      if right.1 then
+        let left := blocksBranchCounted size fuel (f.take n)
+        (left.1, right.2 + left.2)
+      else (false, right.2)
+
+private theorem result_cast {a b : CNF} (h : a = b) (d : Decision a) :
+    (h ▸ d : Decision b).result = d.result := by
+  cases h
+  rfl
+
+private theorem blocksBranchCounted_result (size fuel : Nat) (f : CNF) :
+    (blocksBranchCounted size fuel f).1 = (solveBlocks size fuel f).result := by
+  induction fuel generalizing f with
+  | zero => exact leafBranchCounted_result size f
+  | succ fuel ih =>
+    rw [solveBlocks]
+    split
+    · rename_i h
+      simp [blocksBranchCounted, h, leafBranchCounted_result]
+    · rename_i n h
+      simp only [blocksBranchCounted, h, result_cast, combine, ih]
+      split <;> simp_all
+
+/-- The same verdict as `decide`, with the fallback charge reported
+separately from the polynomial preprocessing allowances. -/
+def decideBranchCounted (size : Nat) (f : CNF) : Bool × Nat :=
+  if hasLocalConflict f || hasPairConflict f then (false, 0)
+  else blocksBranchCounted size f.length f
+
+theorem decideBranchCounted_result (size : Nat) (f : CNF) :
+    (decideBranchCounted size f).1 = (decide size f).result := by
+  cases hl : hasLocalConflict f <;> cases hp : hasPairConflict f <;>
+    simp [decideBranchCounted, decide, hl, hp, blocksBranchCounted_result]
 
 end GuardedPooling.Unrestricted

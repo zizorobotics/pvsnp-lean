@@ -55,7 +55,7 @@ def project (s : Env) (keys : List Nat) : List Lit := keys.map fun x => (x, s x)
 
 def asEnv (a : List Lit) : Env := fun x => a.contains (x, true)
 
-private theorem asEnv_project (s : Env) (keys : List Nat) {x : Nat} (h : x ∈ keys) :
+theorem asEnv_project (s : Env) (keys : List Nat) {x : Nat} (h : x ∈ keys) :
     asEnv (project s keys) x = s x := by
   cases hs : s x
   · have hn : (x, true) ∉ project s keys := by
@@ -85,7 +85,7 @@ theorem assignments_length (keys : List Nat) : (assignments keys).length = 2 ^ k
   | cons x xs ih =>
     simp [assignments, ih, Nat.pow_succ, Nat.mul_two]
 
-private theorem project_mem_assignments (s : Env) (keys : List Nat) :
+theorem project_mem_assignments (s : Env) (keys : List Nat) :
     project s keys ∈ assignments keys := by
   induction keys with
   | nil => simp [project, assignments]
