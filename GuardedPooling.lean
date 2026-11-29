@@ -8,3 +8,4 @@ import GuardedPooling.LinearEval
 import GuardedPooling.Parameters
 import GuardedPooling.Dimacs
 import GuardedPooling.InputSolver
+import GuardedPooling.Partial
