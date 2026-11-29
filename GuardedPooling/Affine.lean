@@ -806,7 +806,7 @@ theorem normalize_exact (n : Nat) (s : Env) (f : Formula) :
       exact (cleaned_row n s old he).mpr (h _ hold)
     · simp [normalizeRow, he] at hh
 
-private def sortedCNF (f : CNF) : CNF :=
+def sortedCNF (f : CNF) : CNF :=
   (f.filterMap fun row =>
     if row.any (fun (x, sign) => row.contains (x, !sign)) then none
     else some (row.eraseDups.mergeSort (fun a b => a.1 ≤ b.1))).eraseDups
@@ -853,25 +853,137 @@ private def signedLex : Clause → Clause → Bool
   | a :: as, b :: bs =>
     if a == b then signedLex as bs else decide (signed a < signed b)
 
-private def complementSweep (f : CNF) : CNF × CNF := Id.run do
-  let mut consumed : CNF := []
-  let mut tails : CNF := []
-  for row in f.mergeSort signedLex do
-    if !consumed.contains row then
-      let index := (List.range row.length).find? fun i =>
-        let twin := row.modify i opposite
-        f.contains twin && !consumed.contains twin
-      if let some i := index then
-        consumed := row :: row.modify i opposite :: consumed
-        tails := row.eraseIdx i :: tails
-  return (consumed, tails)
+private def chooseTwin (f consumed : CNF) (row : Clause) : Option Nat :=
+  (List.range row.length).find? fun i =>
+    let twin := row.modify i opposite
+    f.contains twin && !consumed.contains twin
+
+private def complementStep (f : CNF) (state : CNF × CNF) (row : Clause) : CNF × CNF :=
+  if state.1.contains row then state else
+    match chooseTwin f state.1 row with
+    | none => state
+    | some i => (row :: row.modify i opposite :: state.1, row.eraseIdx i :: state.2)
+
+private def complementSweep (f : CNF) : CNF × CNF :=
+  (f.mergeSort signedLex).foldl (complementStep f) ([], [])
+
+private def sweepResidual (f : CNF) (state : CNF × CNF) : CNF :=
+  state.2 ++ f.filter (fun row => !state.1.contains row)
+
+private theorem complementary_rows (s : Env) (row : Clause) (i : Nat)
+    (hi : i < row.length) :
+    (Holds s row ∧ Holds s (row.modify i opposite)) ↔ Holds s (row.eraseIdx i) := by
+  induction row generalizing i with
+  | nil => simp at hi
+  | cons l row ih =>
+    cases i with
+    | zero =>
+      obtain ⟨x, sign⟩ := l
+      change (Holds s ((x, sign) :: row) ∧ Holds s ((x, !sign) :: row)) ↔ Holds s row
+      cases hs : s x <;> cases sign <;> simp [holds_cons, hs]
+    | succ i =>
+      simp only [List.length_cons, Nat.succ_lt_succ_iff] at hi
+      change (Holds s (l :: row) ∧ Holds s (l :: row.modify i opposite)) ↔
+        Holds s (l :: row.eraseIdx i)
+      simp only [holds_cons]
+      by_cases hl : s l.1 = l.2
+      · simp [hl]
+      · simpa [hl] using ih i hi
+
+private theorem complementStep_exact (f : CNF) (state : CNF × CNF) (row : Clause)
+    (s : Env) (hin : row ∈ f) :
+    Models s (sweepResidual f (complementStep f state row)) ↔
+      Models s (sweepResidual f state) := by
+  by_cases hc : row ∈ state.1
+  · simp [complementStep, hc]
+  cases ht : chooseTwin f state.1 row with
+  | none => simp [complementStep, hc, ht]
+  | some i =>
+    have hm := List.mem_of_find?_eq_some ht
+    have hi := List.mem_range.mp hm
+    have hw := List.find?_some ht
+    have hpair : row.modify i opposite ∈ f ∧ row.modify i opposite ∉ state.1 := by
+      simpa using hw
+    rw [show complementStep f state row =
+      (row :: row.modify i opposite :: state.1, row.eraseIdx i :: state.2) by
+        simp [complementStep, hc, ht]]
+    constructor
+    · intro h
+      have htail : Holds s (row.eraseIdx i) := h _ (by simp [sweepResidual])
+      obtain ⟨ha, hb⟩ := (complementary_rows s row i hi).mpr htail
+      intro c hmem
+      by_cases hcr : c = row
+      · exact hcr.symm ▸ ha
+      by_cases hct : c = row.modify i opposite
+      · exact hct.symm ▸ hb
+      apply h
+      have hkeep : c ∈ state.2 ∨ c ∈ f ∧ c ∉ state.1 := by simpa [sweepResidual] using hmem
+      simpa [sweepResidual, hcr, hct] using
+        (Or.inr hkeep : c = row.eraseIdx i ∨ c ∈ state.2 ∨ c ∈ f ∧ c ∉ state.1)
+    · intro h c hmem
+      rw [sweepResidual, List.cons_append, List.mem_cons] at hmem
+      rcases hmem with rfl | hmem
+      · apply (complementary_rows s row i hi).mp
+        exact ⟨h _ (by simp [sweepResidual, hin, hc]),
+          h _ (by simp [sweepResidual, hpair.1, hpair.2])⟩
+      · apply h
+        have hm : c ∈ state.2 ∨ c ∈ f ∧ c ≠ row ∧ c ≠ row.modify i opposite ∧ c ∉ state.1 := by
+          simpa using hmem
+        rcases hm with h1 | ⟨h1, _, _, h2⟩
+        · simp [sweepResidual, h1]
+        · simp [sweepResidual, h1, h2]
+
+private theorem complementSweep_exact (f : CNF) (s : Env) :
+    Models s (sweepResidual f (complementSweep f)) ↔ Models s f := by
+  have go (rows : CNF) (state : CNF × CNF) (h : ∀ r ∈ rows, r ∈ f) :
+      Models s (sweepResidual f (rows.foldl (complementStep f) state)) ↔
+        Models s (sweepResidual f state) := by
+    induction rows generalizing state with
+    | nil => rfl
+    | cons r rs ih =>
+      simp only [List.foldl_cons]
+      exact (ih _ (fun q hq => h q (List.mem_cons_of_mem _ hq))).trans
+        (complementStep_exact f state r s (h r (by simp)))
+  simpa [complementSweep, sweepResidual, Models] using go (f.mergeSort signedLex) ([], [])
+    (fun r hr => List.mem_mergeSort.mp hr)
 
 def foldComplements : Nat → CNF → CNF
   | 0, f => f
   | fuel + 1, f =>
-    let (consumed, tails) := complementSweep f
-    if consumed.isEmpty then f
-    else foldComplements fuel ((tails ++ f.filter (fun row => !consumed.contains row)).eraseDups)
+    let sweep := complementSweep f
+    let next := (sweepResidual f sweep).eraseDups
+    if sweep.1.isEmpty || decide (f.length < next.length) then f
+    else foldComplements fuel next
+
+theorem foldComplements_exact (fuel : Nat) (f : CNF) (s : Env) :
+    Models s (foldComplements fuel f) ↔ Models s f := by
+  induction fuel generalizing f with
+  | zero => rfl
+  | succ fuel ih =>
+    let next := (sweepResidual f (complementSweep f)).eraseDups
+    change Models s (if (complementSweep f).1.isEmpty || decide (f.length < next.length)
+      then f else foldComplements fuel next) ↔ _
+    split
+    · rfl
+    · rw [ih]
+      simpa only [next, Models, List.mem_eraseDups] using complementSweep_exact f s
+
+theorem foldComplements_length (fuel : Nat) (f : CNF) :
+    (foldComplements fuel f).length ≤ f.length := by
+  induction fuel generalizing f with
+  | zero => exact Nat.le_refl _
+  | succ fuel ih =>
+    let next := (sweepResidual f (complementSweep f)).eraseDups
+    change (if (complementSweep f).1.isEmpty || decide (f.length < next.length)
+      then f else foldComplements fuel next).length ≤ _
+    split
+    · exact Nat.le_refl _
+    · rename_i h
+      have hn : ¬ f.length < next.length := by
+        intro hgt
+        apply h
+        simp [hgt]
+      exact Nat.le_trans (ih _) (Nat.le_of_not_gt hn)
 
 def failedParity : Clause → Bool
   | [] => false
@@ -1004,6 +1116,44 @@ private theorem extractScope_exact (s : Env) (f : CNF) (vars : List Nat) :
 def extractParities (f : CNF) : ParitySystem :=
   ((f.map scope).eraseDups.map (extractScope f)).foldr ParitySystem.combine ([], [])
 
+theorem extractParities_supported (f : CNF) :
+    (∀ r ∈ (extractParities f).1, r ∈ f) ∧
+    (∀ e ∈ (extractParities f).2, e.1 ∈ f.map scope) := by
+  let Supported (p : ParitySystem) := (∀ r ∈ p.1, r ∈ f) ∧
+    (∀ e ∈ p.2, e.1 ∈ f.map scope)
+  have combine (a b : ParitySystem) (ha : Supported a) (hb : Supported b) :
+      Supported (a.combine b) := by
+    refine ⟨fun r hr => ?_, fun e he => ?_⟩
+    · rcases List.mem_append.mp hr with h | h
+      · exact ha.1 r h
+      · exact hb.1 r h
+    · rcases List.mem_append.mp he with h | h
+      · exact ha.2 e h
+      · exact hb.2 e h
+  have bucket (xs : List Nat) (b : Bool) (hx : xs ∈ f.map scope) :
+      Supported (extractBucket f xs b) := by
+    change Supported (if completeParity (parityBucket f xs b) xs b then
+      ([], [(xs, !b)]) else (parityBucket f xs b, []))
+    split
+    · refine ⟨by simp, ?_⟩
+      intro e he
+      have heq : e = (xs, !b) := by simpa only [List.mem_singleton] using he
+      rw [heq]
+      exact hx
+    · exact ⟨fun r hr => (List.mem_filter.mp hr).1, by simp⟩
+  have each (xs : List Nat) (hx : xs ∈ f.map scope) : Supported (extractScope f xs) := by
+    unfold extractScope
+    split
+    · exact ⟨fun r hr => (List.mem_filter.mp hr).1, by simp⟩
+    · exact combine _ _ (bucket _ _ hx) (bucket _ _ hx)
+  have fold (scopes : List (List Nat)) (h : ∀ xs ∈ scopes, xs ∈ f.map scope) :
+      Supported ((scopes.map (extractScope f)).foldr ParitySystem.combine ([], [])) := by
+    induction scopes with
+    | nil => simp [Supported]
+    | cons xs scopes ih =>
+      exact combine _ _ (each xs (h xs (by simp))) (ih (fun v hv => h v (List.mem_cons_of_mem _ hv)))
+  exact fold (f.map scope).eraseDups (fun xs h => List.mem_eraseDups.mp h)
+
 theorem extractParities_exact (s : Env) (f : CNF) :
     (extractParities f).models s ↔ Models s f := by
   have each (scopes : List (List Nat)) :
@@ -1027,27 +1177,43 @@ inductive Preprocessed where
   | residual (dimension : Nat) (formula : Formula)
   deriving Repr
 
-def preprocess (input : CNF) : Except String Preprocessed := do
+def canonicalInput (input : CNF) : CNF :=
   let f := sortedCNF input
-  if f.any (fun row => row.length > 3) then throw "Expected width-at-most-three CNF"
-  let f := (foldComplements f.length f).mergeSort signedLex
-  let (residual, eqs) := extractParities f
-  let vars := (f.flatMap scope).eraseDups.mergeSort (· ≤ ·)
-  let names := vars.zipIdx
-  let mut equations := []
-  for (vs, rhs) in eqs do
-    let mut mask := 0
-    for v in vs do
-      let some (_, i) := names.find? (fun p => p.1 == v) |
-        throw "Missing variable during affine extraction"
-      mask := mask ^^^ coordinate i
-    equations := (mask, rhs) :: equations
-  let some forms := parameterize vars.length equations.reverse | return .contradictory
-  let formula ← residual.mapM (fun row => row.mapM fun (x, sign) => do
-    let some (_, i) := names.find? (fun p => p.1 == x) |
-      throw "Missing variable during affine substitution"
-    let some (w, off) := forms[i]? | throw "Missing affine form"
-    return (w, xor off (!sign)))
-  return .residual vars.length (normalize formula)
+  (foldComplements f.length f).mergeSort signedLex
+
+theorem canonicalInput_exact (input : CNF) (s : Env) :
+    Models s (canonicalInput input) ↔ Models s input := by
+  have hm : Models s (canonicalInput input) ↔
+      Models s (foldComplements (sortedCNF input).length (sortedCNF input)) := by
+    simp [canonicalInput, Models]
+  exact hm.trans ((foldComplements_exact _ _ _).trans (sortedCNF_exact _ _))
+
+def occurringVars (f : CNF) : List Nat :=
+  (f.flatMap scope).eraseDups.mergeSort (· ≤ ·)
+
+def parityMask (vars : List Nat) : List Nat → Word
+  | [] => 0
+  | x :: xs => coordinate (vars.idxOf x) ^^^ parityMask vars xs
+
+def compileLiteral (vars : List Nat) (fs : Array Form) (l : Lit) : Except String Form :=
+  match fs[vars.idxOf l.1]? with
+  | none => .error "Missing affine form"
+  | some (w, off) => .ok (w, xor off (!l.2))
+
+def compileResidual (vars : List Nat) (fs : Array Form) (f : CNF) : Except String Formula :=
+  f.mapM fun row => row.mapM (compileLiteral vars fs)
+
+def finishPreprocess (vars : List Nat) (p : ParitySystem) : Except String Preprocessed :=
+  let equations := p.2.map fun (vs, rhs) => (parityMask vars vs, rhs)
+  match parameterize vars.length equations with
+  | none => .ok .contradictory
+  | some forms => (compileResidual vars forms p.1).map fun formula =>
+    .residual vars.length (normalize formula)
+
+def preprocess (input : CNF) : Except String Preprocessed :=
+  if (sortedCNF input).any (fun row => row.length > 3) then .error "Expected width-at-most-three CNF"
+  else
+    let f := canonicalInput input
+    finishPreprocess (occurringVars f) (extractParities f)
 
 end GuardedPooling.Affine

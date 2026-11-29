@@ -2,36 +2,7 @@ import GuardedPooling
 
 open GuardedPooling
 
-private def lineTokens (line : String) : List String :=
-  ((line.replace "\t" " ").replace "\r" "").splitOn " " |>.filter (· != "")
-
-private def parseClauses (numVars : Nat) (tokens : List String) : Except String CNF := do
-  let mut pending : Clause := []
-  let mut rows : CNF := []
-  for token in tokens do
-    match token.toInt? with
-    | none => throw s!"Invalid literal: {token}"
-    | some value =>
-      if value == 0 then
-        rows := pending.reverse :: rows
-        pending := []
-      else
-        if value.natAbs > numVars then throw s!"Literal outside header range: {token}"
-        pending := (value.natAbs - 1, decide (0 < value)) :: pending
-  unless pending.isEmpty do throw "Last DIMACS clause is missing its zero terminator"
-  pure rows.reverse
-
-def parseDimacs (input : String) : Except String CNF := do
-  let lines := (input.splitOn "\n").map lineTokens |>.filter fun xs =>
-    !xs.isEmpty && xs.head? != some "c"
-  match lines with
-  | ["p", "cnf", v, m] :: body =>
-    let some numVars := v.toNat? | throw "Invalid DIMACS variable count"
-    let some numClauses := m.toNat? | throw "Invalid DIMACS clause count"
-    let f ← parseClauses numVars body.flatten
-    unless f.length == numClauses do throw "DIMACS clause count does not match header"
-    pure f
-  | _ => throw "Expected a p cnf header"
+abbrev parseDimacs := Dimacs.parseDimacs
 
 private def showVerdict (b : Bool) : String := if b then "SAT" else "UNSAT"
 
@@ -98,8 +69,8 @@ def main (args : List String) : IO UInt32 := do
   | ["--affine", factor, path] =>
     let some c := factor.toNat? | throw (IO.userError "FACTOR must be a natural number")
     let input ← IO.FS.readFile path
-    let cap := c * (8 * input.utf8ByteSize + 1).log2
-    match (parseDimacs input).bind (Affine.solve · cap) with
+    let cap := rankCap c input
+    match solveDimacs c input with
     | .ok .outside => IO.println s!"OUTSIDE_CLASS | rank cap {cap}"; pure 2
     | .ok (.verdict b nodes) =>
       IO.println s!"{showVerdict b} | {nodes} plan nodes | rank cap {cap}"

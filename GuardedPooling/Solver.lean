@@ -149,12 +149,46 @@ private def arcs : Formula → List Arc :=
     | [a, b] => [(negate a, b), (negate b, a)]
     | _ => []
 
+private def reachStep (edges : List Arc) (known : List Form) : List Form :=
+  (known ++ edges.filterMap (fun (a, b) => if known.contains a then some b else none)).eraseDups
+
 private def reachable (edges : List Arc) : Nat → List Form → List Form
   | 0, known => known
   | fuel + 1, known =>
-    let next := (known ++ edges.filterMap (fun (a, b) =>
-      if known.contains a then some b else none)).eraseDups
+    let next := reachStep edges known
     if next.length == known.length then known else reachable edges fuel next
+
+private def reachableMetered (edges : List Arc) : Nat → List Form → List Form × Nat
+  | 0, known => (known, 0)
+  | fuel + 1, known =>
+    let next := reachStep edges known
+    if next.length == known.length then (known, edges.length)
+    else
+      let (result, visits) := reachableMetered edges fuel next
+      (result, edges.length + visits)
+
+theorem reachableMetered_bound (edges : List Arc) (fuel : Nat) (initial : List Form) :
+    (reachableMetered edges fuel initial).1 = reachable edges fuel initial ∧
+      (reachableMetered edges fuel initial).2 ≤ fuel * edges.length := by
+  induction fuel generalizing initial with
+  | zero => exact ⟨rfl, by simp [reachableMetered]⟩
+  | succ fuel ih =>
+    simp only [reachableMetered, reachable]
+    split
+    · exact ⟨rfl, by rw [Nat.succ_mul]; omega⟩
+    · have ht := ih (reachStep edges initial)
+      cases hm : reachableMetered edges fuel (reachStep edges initial) with
+      | mk result visits =>
+        simp only [hm] at ht ⊢
+        refine ⟨ht.1, ?_⟩
+        rw [Nat.succ_mul]
+        omega
+
+theorem arcs_length_le (f : Formula) : (arcs f).length ≤ 2 * f.length := by
+  induction f with
+  | nil => simp [arcs]
+  | cons row f ih =>
+    rcases row with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩ <;> simp [arcs] at * <;> omega
 
 def binarySat (f : Formula) : Bool :=
   let ws := forms f
@@ -247,85 +281,279 @@ theorem binarySat_false_unsat (f : Formula) (n : Nat) (h : binarySat f = false) 
     have hr := reachable_sound n s f hs _ _ hok _ he₁
     simp [formValue, he] at hr
 
+/-- A positive graph result is checked using a concrete assignment to
+    the occurring forms. Picking a value adds a unit to the graph. -/
+private def binaryValues (f : Formula) (ws : List Word) : List Equation :=
+  match ws with
+  | [] => []
+  | w :: rest =>
+    let b := !binarySat ([(w, true)] :: f)
+    (w, b) :: binaryValues ([(w, !b)] :: f) rest
+
+theorem binaryValues_length (f : Formula) (ws : List Word) :
+    (binaryValues f ws).length = ws.length := by
+  induction ws generalizing f with
+  | nil => rfl
+  | cons w ws ih => simp [binaryValues, ih]
+
+private def assignmentCheck (f : Formula) (values : List Equation) : Bool :=
+  f.all fun row => row.any fun (w, off) => values.contains (w, !off)
+
+def decideBinary (n : Nat) (f : Formula) : Except String Bool :=
+  if binarySat f then
+    let values := binaryValues f (forms f)
+    if assignmentCheck f values && values.all (fun e => e.1 < 2 ^ n) &&
+        (equationBasis [] values).isSome then .ok true
+    else .error "Binary terminal failed its assignment check"
+  else .ok false
+
+theorem decideBinary_exact (n : Nat) (f : Formula) (b : Bool) (h : decideBinary n f = .ok b) :
+    b = true ↔ ∃ s, ModelsAffine n s f := by
+  cases hb : binarySat f with
+  | false =>
+    have hr : false = b := by simpa [decideBinary, hb] using h
+    subst b
+    exact ⟨by simp, fun hsat => (binarySat_false_unsat f n hb hsat).elim⟩
+  | true =>
+    let values := binaryValues f (forms f)
+    unfold decideBinary at h
+    rw [if_pos hb] at h
+    change (if (assignmentCheck f values && values.all (fun e => decide (e.1 < 2 ^ n)) &&
+      (equationBasis [] values).isSome) = true then Except.ok (ε := String) true
+      else Except.error "Binary terminal failed its assignment check") = .ok b at h
+    split at h
+    · rename_i hc
+      have hr : true = b := Except.ok.inj h
+      subst b
+      have hw : ∀ e ∈ values, e.1 < 2 ^ n := by
+        simpa [List.all_eq_true] using (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hc).1).2
+      obtain ⟨s, hs⟩ := (equationBasis_consistent n values hw).mp (Bool.and_eq_true_iff.mp hc).2
+      refine ⟨fun _ => ⟨s, ?_⟩, fun _ => rfl⟩
+      intro row hr
+      have hrow := List.all_eq_true.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hc).1).1 row hr
+      obtain ⟨⟨w, off⟩, hl, hv⟩ := List.any_eq_true.mp hrow
+      have he : dot n s w = !off := hs (w, !off) (by simpa using hv)
+      exact ⟨(w, off), hl, by cases off <;> simp [formValue, he]⟩
+    · cases h
+
 inductive Plan where
   | constant (verdict : Bool)
   | binary (f : Formula)
   | quotient (dimension : Nat) (f : Formula) (tree : QuotientTree)
-  | product (left right : Plan) (credit : Nat)
-  | guard (low high : Plan) (credit : Nat)
+  | product (left right : Plan) (credit : Nat) (leftRows rightRows : Formula)
+  | guard (low high : Plan) (credit : Nat) (word : Word)
   deriving Repr
 
 def Plan.accounting : Plan → Accounting.Plan
   | .constant v => .leaf v 1
   | .binary f => .leaf false (Accounting.budget f)
   | .quotient _ _ _ => .leaf false 1
-  | .product a b credit => .product a.accounting b.accounting credit
-  | .guard a b credit => .guard a.accounting b.accounting credit
+  | .product a b credit _ _ => .product a.accounting b.accounting credit
+  | .guard a b credit _ => .guard a.accounting b.accounting credit
 
 theorem Plan.paid_node_bound (p : Plan) (h : p.accounting.paid = true) :
     p.accounting.nodes + 1 ≤ 2 * p.accounting.credit :=
   p.accounting.nodes_le h
 
-private def buildPlan (dimension cap : Nat) : Nat → Formula → Except String (Option Plan)
-  | 0, _ => .error "Planning exhausted its clause-occurrence budget"
-  | fuel + 1, f => do
-    match f with
-    | [] => return some (.constant true)
-    | [] :: _ => return some (.constant false)
-    | row :: rest =>
+private inductive PlanningStep where
+  | done (result : Except String (Option Plan))
+  | split (left right : Formula) (join : Plan → Plan → Plan)
+
+private def planningStep (dimension cap : Nat) (f : Formula) : PlanningStep :=
+  match f with
+  | [] => .done (.ok (some (.constant true)))
+  | [] :: _ => .done (.ok (some (.constant false)))
+  | row :: rest =>
+    match components f with
+    | .error msg => .done (.error msg)
+    | .ok (groups, independent) =>
       let credit := Accounting.budget f
-      let (groups, independent) ← components f
       if groups.length > 1 then
         let first := groups.head!
         let other := groups.tail.flatten
-        if Accounting.budget first + Accounting.budget other > credit then
-          throw "Component split exceeds its parent budget"
-        let a ← buildPlan dimension cap fuel first
-        let b ← buildPlan dimension cap fuel other
-        return do pure (.product (← a) (← b) credit)
-      if independent && f.all (fun clause => clause.length ≤ 2) then
-        return some (.binary f)
-      if let some g := commonGuard row rest then
-        let low := restrictGuard f g false
-        let high := restrictGuard f g true
-        if Accounting.budget low + Accounting.budget high > credit then
-          throw "Guard split exceeds its parent budget"
-        let a ← buildPlan dimension cap fuel low
-        let b ← buildPlan dimension cap fuel high
-        return do pure (.guard (← a) (← b) credit)
-      return (planQuotient f cap).map (Plan.quotient dimension f)
+        .split first other (fun a b => .product a b credit first other)
+      else if independent && f.all (fun clause => clause.length ≤ 2) then
+        .done (.ok (some (.binary f)))
+      else if let some g := commonGuard row rest then
+        .split (restrictGuard f g false) (restrictGuard f g true) (fun a b => .guard a b credit g)
+      else .done (.ok ((planQuotient f cap).map (Plan.quotient dimension f)))
 
-def evaluate : Plan → Except String Bool
-  | .constant b => .ok b
-  | .binary f => .ok (binarySat f)
-  | .quotient n f tree => decideQuotient n f tree
-  | .product a b _ => do
-    let lhs ← evaluate a
-    let rhs ← evaluate b
-    pure (lhs && rhs)
-  | .guard a b _ => do
-    let lhs ← evaluate a
-    let rhs ← evaluate b
-    pure (lhs || rhs)
+private def buildPlanMetered (dimension cap : Nat) :
+    Nat → Formula → Except String (Option Plan) × Nat
+  | 0, _ => (.error "Planning exhausted its clause-occurrence budget", 1)
+  | fuel + 1, f =>
+    match planningStep dimension cap f with
+    | .done result => (result, 1)
+    | .split left right join =>
+      if Accounting.budget left + Accounting.budget right > Accounting.budget f then
+        (.error "Invalid split budget", 1)
+      else
+        let (a, av) := buildPlanMetered dimension cap fuel left
+        match a with
+        | .error msg => (.error msg, av + 1)
+        | .ok a =>
+          let (b, bv) := buildPlanMetered dimension cap fuel right
+          (b.map (fun b => do pure (join (← a) (← b))), av + bv + 1)
+
+private def buildPlan (dimension cap fuel : Nat) (f : Formula) : Except String (Option Plan) :=
+  (buildPlanMetered dimension cap fuel f).1
+
+/-- Charges every recursive planner visit, including rejected and failed plans. -/
+theorem buildPlan_visits_bound (dimension cap fuel : Nat) (f : Formula) :
+    (buildPlanMetered dimension cap fuel f).2 + 1 ≤ 2 * Accounting.budget f := by
+  have positive (f : Formula) : 1 ≤ Accounting.budget f := by
+    unfold Accounting.budget
+    omega
+  induction fuel generalizing f with
+  | zero =>
+    have hp := positive f
+    simp only [buildPlanMetered]
+    omega
+  | succ fuel ih =>
+    have hp := positive f
+    simp only [buildPlanMetered]
+    cases planningStep dimension cap f with
+    | done result => change 1 + 1 ≤ 2 * Accounting.budget f; omega
+    | split a b join =>
+      dsimp only
+      by_cases hcredit : Accounting.budget a + Accounting.budget b > Accounting.budget f
+      · rw [if_pos hcredit]
+        simp
+        omega
+      · rw [if_neg hcredit]
+        have ha := ih a
+        have hb := ih b
+        have hbp := positive b
+        cases hl : buildPlanMetered dimension cap fuel a with
+        | mk result av =>
+          cases result with
+          | error msg => simp only [hl] at ha ⊢; omega
+          | ok result =>
+            cases hr : buildPlanMetered dimension cap fuel b with
+            | mk result bv => simp only [hl, hr] at ha hb ⊢; omega
+
+private def sameClauses (a b : Formula) : Bool :=
+  a.all b.contains && b.all a.contains
+
+private def formulaWidth (n : Nat) (f : Formula) : Bool :=
+  f.all fun row => row.all fun l => l.1 < 2 ^ n
+
+private def productCheck (n : Nat) (f a b : Formula) : Bool :=
+  sameClauses f (a ++ b) && formulaWidth n (a ++ b) &&
+    (intersection (forms a) (forms b)).isEmpty
+
+private theorem productCheck_exact (n : Nat) (f a b : Formula)
+    (h : productCheck n f a b = true) :
+    (∃ s, ModelsAffine n s f) ↔ (∃ s, ModelsAffine n s a) ∧ (∃ s, ModelsAffine n s b) := by
+  simp only [productCheck, sameClauses, formulaWidth, Bool.and_eq_true, List.all_eq_true,
+    List.contains_eq_mem, decide_eq_true_eq, List.isEmpty_iff] at h
+  obtain ⟨⟨⟨hleft, hright⟩, hwidth⟩, hsep⟩ := h
+  constructor
+  · rintro ⟨s, hs⟩
+    have hcat : ModelsAffine n s (a ++ b) := fun r hr => hs r (hright r hr)
+    exact ⟨⟨s, (modelsAffine_append n s a b).mp hcat |>.1⟩,
+      ⟨s, (modelsAffine_append n s a b).mp hcat |>.2⟩⟩
+  · rintro ⟨⟨s, hs⟩, ⟨t, ht⟩⟩
+    have hagree : ∀ w ∈ intersection (forms a) (forms b), dot n s w = dot n t w := by
+      simp [hsep]
+    obtain ⟨u, hu, hv⟩ := glue n s t (forms a) (forms b) hagree
+    have partA : ModelsAffine n u a := (modelsAffine_congr n u s a (by
+      intro r hr l hl
+      by_cases hz : l.1 = 0
+      · simp [hz, dot_zero]
+      · exact hu _ (.generator (form_mem a r hr l hl hz)) (hwidth r (List.mem_append_left _ hr) l hl))).mpr hs
+    have partB : ModelsAffine n u b := (modelsAffine_congr n u t b (by
+      intro r hr l hl
+      by_cases hz : l.1 = 0
+      · simp [hz, dot_zero]
+      · exact hv _ (.generator (form_mem b r hr l hl hz)) (hwidth r (List.mem_append_right _ hr) l hl))).mpr ht
+    exact ⟨u, fun row hr => (modelsAffine_append n u a b).mpr ⟨partA, partB⟩ row (hleft row hr)⟩
+
+/-- Interpret a plan against its input. Each branch checks that the plan
+    actually carries the formula or split it is about to decide. -/
+def evaluate (n : Nat) (f : Formula) : Plan → Except String Bool
+  | .constant true => if f.isEmpty then .ok true else .error "Invalid true terminal"
+  | .constant false => if f.contains [] then .ok false else .error "Invalid false terminal"
+  | .binary rows => if rows == f then decideBinary n f else .error "Mismatched binary formula"
+  | .quotient _ _ tree => decideQuotient n f tree
+  | .product a b _ fa fb =>
+    if productCheck n f fa fb then do
+      let lhs ← evaluate n fa a
+      let rhs ← evaluate n fb b
+      pure (lhs && rhs)
+    else .error "Invalid product split"
+  | .guard a b _ g =>
+    if g != 0 && decide (g.log2 < n) then do
+      let lhs ← evaluate n (restrictGuard f g false) a
+      let rhs ← evaluate n (restrictGuard f g true) b
+      pure (lhs || rhs)
+    else .error "Invalid guard split"
+
+theorem evaluate_exact (n : Nat) (f : Formula) (p : Plan) (value : Bool)
+    (h : evaluate n f p = .ok value) : value = true ↔ ∃ s, ModelsAffine n s f := by
+  induction p generalizing f value with
+  | constant b =>
+    cases b
+    · by_cases he : [] ∈ f
+      · have hv : false = value := by simpa [evaluate, he] using h
+        subst value
+        refine ⟨by simp, ?_⟩
+        rintro ⟨s, hs⟩
+        obtain ⟨l, hl, _⟩ := hs [] he
+        simp at hl
+      · simp [evaluate, he] at h
+    · cases f with
+      | nil =>
+        have hv : true = value := Except.ok.inj h
+        subst value
+        exact ⟨fun _ => ⟨fun _ => false, by simp [ModelsAffine]⟩, fun _ => rfl⟩
+      | cons r rs => simp [evaluate] at h
+  | binary rows =>
+    by_cases he : rows = f
+    · exact decideBinary_exact n f value (by simpa [evaluate, he] using h)
+    · simp [evaluate, he] at h
+  | quotient d rows tree => exact decideQuotient_exact n f tree value h
+  | product a b credit fa fb ia ib =>
+    by_cases hcheck : productCheck n f fa fb = true
+    · cases ha : evaluate n fa a <;> cases hb : evaluate n fb b <;>
+        simp [evaluate, hcheck, ha, hb, bind, Except.bind] at h
+      rename_i x y
+      have hv : (x && y) = value := Except.ok.inj h
+      rw [← hv, Bool.and_eq_true, ia _ _ ha, ib _ _ hb]
+      exact (productCheck_exact n f fa fb hcheck).symm
+    · simp [evaluate, hcheck] at h
+  | guard a b credit g ia ib =>
+    by_cases hcheck : (g != 0 && decide (g.log2 < n)) = true
+    · have hg : g ≠ 0 ∧ g.log2 < n := by simpa using hcheck
+      cases ha : evaluate n (restrictGuard f g false) a <;>
+        cases hb : evaluate n (restrictGuard f g true) b <;>
+        simp only [evaluate, hcheck, if_true, ha, hb, bind, Except.bind] at h
+      all_goals try (solve | cases h)
+      rename_i x y
+      have hv : (x || y) = value := Except.ok.inj h
+      rw [← hv, Bool.or_eq_true, ia _ _ ha, ib _ _ hb]
+      exact (restrictGuard_sat f n g hg.1 hg.2).symm
+    · simp only [evaluate, if_neg hcheck] at h
+      cases h
 
 inductive Outcome where
   | outside
   | verdict (result : Bool) (nodes : Nat)
   deriving Repr, BEq
 
-def runPlan (rootBudget : Nat) (plan : Plan) : Except String Outcome :=
+def runPlan (n : Nat) (f : Formula) (rootBudget : Nat) (plan : Plan) : Except String Outcome :=
   let ledger := plan.accounting
   if ledger.paid && decide (ledger.credit ≤ rootBudget) then
-    match evaluate plan with
+    match evaluate n f plan with
     | .error message => .error message
     | .ok b => .ok (.verdict b ledger.nodes)
   else .error "Unpaid plan node"
 
-theorem runPlan_nodes_bound (rootBudget : Nat) (plan : Plan) (b : Bool) (nodes : Nat)
-    (h : runPlan rootBudget plan = .ok (.verdict b nodes)) : nodes + 1 ≤ 2 * rootBudget := by
+theorem runPlan_nodes_bound (n : Nat) (f : Formula) (rootBudget : Nat) (plan : Plan) (b : Bool) (nodes : Nat)
+    (h : runPlan n f rootBudget plan = .ok (.verdict b nodes)) : nodes + 1 ≤ 2 * rootBudget := by
   by_cases hp : plan.accounting.paid = true
   · by_cases hc : plan.accounting.credit ≤ rootBudget
-    · cases he : evaluate plan <;> simp [runPlan, hp, hc, he] at h
+    · cases he : evaluate n f plan <;> simp [runPlan, hp, hc, he] at h
       obtain ⟨_, hn⟩ := h
       have hb := plan.paid_node_bound hp
       omega
@@ -333,12 +561,53 @@ theorem runPlan_nodes_bound (rootBudget : Nat) (plan : Plan) (b : Bool) (nodes :
   · have hp' : plan.accounting.paid = false := by simpa using hp
     simp [runPlan, hp'] at h
 
+theorem runPlan_exact (n : Nat) (f : Formula) (rootBudget : Nat) (plan : Plan)
+    (b : Bool) (nodes : Nat) (h : runPlan n f rootBudget plan = .ok (.verdict b nodes)) :
+    b = true ↔ ∃ s, ModelsAffine n s f := by
+  unfold runPlan at h
+  by_cases hc : (plan.accounting.paid && decide (plan.accounting.credit ≤ rootBudget)) = true
+  · rw [if_pos hc] at h
+    cases he : evaluate n f plan with
+    | error msg => rw [he] at h; cases h
+    | ok result =>
+      simp [he] at h
+      rw [← h.1]
+      exact evaluate_exact _ _ _ _ he
+  · rw [if_neg hc] at h
+    cases h
+
 def solve (f : CNF) (cap : Nat) : Except String Outcome := do
   match ← preprocess f with
   | .contradictory => return .verdict false 1
   | .residual n f =>
     let rootBudget := Accounting.budget f
     let some plan ← buildPlan n cap rootBudget f | return .outside
-    runPlan rootBudget plan
+    runPlan n f rootBudget plan
+
+theorem solve_exact (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
+    (h : solve f cap = .ok (.verdict b nodes)) : b = true ↔ Sat f := by
+  cases hp : preprocess f with
+  | error msg => simp [solve, hp, bind, Except.bind] at h
+  | ok pre =>
+    cases pre with
+    | contradictory =>
+      have hf : ¬ Sat f := fun hs => (preprocess_exact f _ hp).mpr hs
+      simp [solve, hp, bind, Except.bind] at h
+      change Except.ok (ε := String) (Outcome.verdict false 1) = .ok (.verdict b nodes) at h
+      simp at h
+      simp [h.1, hf]
+    | residual n rows =>
+      cases he : buildPlan n cap (Accounting.budget rows) rows with
+      | error msg => simp [solve, hp, he, bind, Except.bind] at h
+      | ok plan =>
+        cases plan with
+        | none =>
+          simp [solve, hp, he, bind, Except.bind] at h
+          change Except.ok (ε := String) Outcome.outside = .ok (.verdict b nodes) at h
+          cases h
+        | some plan =>
+          have hv : runPlan n rows (Accounting.budget rows) plan = .ok (.verdict b nodes) := by
+            simpa [solve, hp, he, bind, Except.bind] using h
+          exact (runPlan_exact _ _ _ _ _ _ hv).trans (preprocess_exact f _ hp)
 
 end GuardedPooling.Affine

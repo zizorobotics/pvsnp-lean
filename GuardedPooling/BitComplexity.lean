@@ -12,13 +12,18 @@ conservative quadratic charge for arithmetic on words of at most O(L)
 bits. For fixed factor a conservative source-level bound is
 O((L + 1)^12 * Q^3). The accounting below separates the phases.
 
-* Decimal tokenization and parsing perform polynomially many scans and
-  arithmetic operations on O(L)-bit tokens. Variable indices are labels;
+* Decimal tokenization and parsing scan O(L) bytes. There are at most L
+  numeric tokens, and even charging each decimal digit a quadratic
+  operation on an O(L)-bit integer costs O((L + 1)^3) in total.
+  Header values are compared, not used for allocating variable arrays.
+  Variable indices are labels;
   dense mask width is the number of distinct occurring variables, at most
   three times the number of retained clauses.
 * Complement sweeps run at most as many iterations as input clauses. One
   sweep sorts and scans at most that many rows. It tests at most three
-  twins per row by deterministic list search. Parity extraction tests at
+  twins per row by deterministic list search. The recursive sweep count
+  is bounded by the original row count and each accepted step keeps
+  at most as many clauses. Parity extraction tests at
   most eight sign patterns per support. All parity masks fit in the
   dense dimension. Echelon reductions scan the current basis once;
   insertion makes one pass to place a fresh pivot. A bound of O((L + 1)^8) covers this
@@ -32,8 +37,18 @@ O((L + 1)^12 * Q^3). The accounting below separates the phases.
   polynomial work in its forms. The pre-evaluation validator reconstructs
   child scopes and checks equality of the two spans with eliminations.
   Its word sizes and input lists are bounded by the formula dimension
-  and number of clause occurrences. O((L + 1)^10) covers these operations and
-  repeated reachability at the binary leaves.
+  and number of clause occurrences. At a binary leaf the original graph
+  test runs once, followed by at most one graph test per occurring form
+  to select the assignment. Unit clauses add no new form and at most one
+  extra edge each. In a leaf with V occurring forms and M clauses, there
+  are at most V + 1 graph tests on O(M + V) clauses and at most 2V
+  searches per test. Each search has at most 2V rounds. One round scans
+  the edge list and uses list membership and deduplication on at most
+  O(M + V) entries. This gives O((M + V + 1)^5) comparisons per binary
+  leaf, including the assignment check. The affine consistency check
+  for the collected units is polynomial elimination on O(L)-bit masks.
+  The O((L + 1)^10) envelope covers this work and the planner and
+  validation operations above.
 * Quotient evaluation at one join scans at most Q^2 pairs. It computes
   coordinate maps by row reduction on input-bounded masks. The dense
   row-table pass compares at most Q outputs against at most Q^2
@@ -163,6 +178,20 @@ theorem planned_log_rank_scan_bound (f : Formula) (tree : QuotientTree) (inputBi
     (h : planQuotient f (factor * (inputBits + 1).log2) = some tree) :
     tree.scanLimit ≤ tree.nodes * (8 * (inputBits + 1) ^ (factor * 3)) :=
   tree.log_rank_scan_bound inputBits factor (planQuotient_within _ _ _ h)
+
+/-- With fixed-width row keys, charge one comparison up to one bit per
+    key position plus one end-of-word check. This covers the bounded
+    comparisons, independently of row multiplicity. -/
+theorem planned_log_rank_comparison_bits (f : Formula) (tree : QuotientTree)
+    (inputBits factor : Nat) (h : planQuotient f (factor * (inputBits + 1).log2) = some tree) :
+    (factor * (inputBits + 1).log2 + 1) * tree.scanLimit ≤
+      (factor + 1) * (inputBits + 1) * (tree.nodes * (8 * (inputBits + 1) ^ (factor * 3))) := by
+  have hl : (inputBits + 1).log2 ≤ inputBits + 1 := Nat.log2_le_self _
+  have hm := Nat.mul_le_mul_left factor hl
+  have hk : factor * (inputBits + 1).log2 + 1 ≤ (factor + 1) * (inputBits + 1) := by
+    rw [Nat.add_mul, Nat.one_mul]
+    omega
+  exact Nat.mul_le_mul hk (planned_log_rank_scan_bound _ _ _ _ h)
 
 /-- Word size is retained across each actual pivot reduction. Tags and
 vectors can use different widths, including one-bit affine row tags. -/
