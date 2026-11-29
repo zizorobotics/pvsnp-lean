@@ -64,37 +64,85 @@ refinement. In particular the individual phase envelopes have not been
 linked to a formal bit-cost evaluator of the executable.
 -/
 
-def containsComparisons (w : Word) : List Word → Nat
-  | [] => 0
-  | x :: xs => if x == w then 1 else 1 + containsComparisons w xs
+/-- A comparison reads one pair of fixed-width bit positions per step.
+    The recursive short circuit matches equality for words within the width. -/
+def wordEqualBits (a b : Word) : Nat → Bool × Nat
+  | 0 => (true, 0)
+  | width + 1 =>
+    if a.testBit width == b.testBit width then
+      let (equal, visits) := wordEqualBits a b width
+      (equal, visits + 1)
+    else (false, 1)
 
-theorem containsComparisons_le (w : Word) (xs : List Word) :
-    containsComparisons w xs ≤ xs.length := by
+private theorem wordEqualBits_spec (a b : Word) (width : Nat) :
+    ((wordEqualBits a b width).1 = true ↔
+      ∀ i < width, a.testBit i = b.testBit i) ∧ (wordEqualBits a b width).2 ≤ width := by
+  induction width with
+  | zero => simp [wordEqualBits]
+  | succ width ih =>
+    by_cases h : a.testBit width = b.testBit width
+    · simp only [wordEqualBits, beq_iff_eq, h, if_true]
+      constructor
+      · rw [ih.1]
+        constructor
+        · intro hp i hi
+          by_cases he : i = width
+          · simpa [he] using h
+          · exact hp i (by omega)
+        · exact fun hp i hi => hp i (by omega)
+      · exact Nat.succ_le_succ ih.2
+    · simp only [wordEqualBits, beq_iff_eq, h, if_false]
+      exact ⟨⟨by simp, fun hw => (h (hw width (by omega))).elim⟩, by omega⟩
+
+theorem wordEqualBits_exact (a b : Word) (width : Nat)
+    (ha : a < 2 ^ width) (hb : b < 2 ^ width) : (wordEqualBits a b width).1 = (a == b) := by
+  have he : (wordEqualBits a b width).1 = true ↔ a = b := by
+    rw [(wordEqualBits_spec a b width).1]
+    exact ⟨row_bits_unique a b width ha hb, fun eq i _ => by simp [eq]⟩
+  cases h : (wordEqualBits a b width).1 <;> simp_all
+
+def containsBits (width : Nat) (w : Word) : List Word → Bool × Nat
+  | [] => (false, 0)
+  | x :: xs =>
+    let (equal, work) := wordEqualBits w x width
+    if equal then (true, work + 1)
+    else
+      let (found, rest) := containsBits width w xs
+      (found, work + 1 + rest)
+
+theorem containsBits_exact (width : Nat) (w : Word) (xs : List Word)
+    (hw : w < 2 ^ width) (hx : ∀ x ∈ xs, x < 2 ^ width) :
+    (containsBits width w xs).1 = xs.contains w ∧
+      (containsBits width w xs).2 ≤ (width + 1) * containsComparisons w xs := by
   induction xs with
-  | nil => simp [containsComparisons]
+  | nil => simp [containsBits, containsComparisons]
   | cons x xs ih =>
-    simp only [containsComparisons, List.length_cons]
-    split <;> omega
-
-def tableComparisons (width : Nat) (candidates : List Word) : Nat :=
-  ((List.range (2 ^ width)).map (containsComparisons · candidates)).sum
+    have hrec := ih (fun x hx' => hx x (List.mem_cons_of_mem _ hx'))
+    have he := wordEqualBits_exact w x width hw (hx x (by simp))
+    have hb := (wordEqualBits_spec w x width).2
+    cases hword : wordEqualBits w x width with
+    | mk equal work =>
+      cases hex : containsBits width w xs with
+      | mk found rest =>
+        simp only [hword, hex] at he hb hrec
+        cases h : (x == w)
+        · have hn : x ≠ w := by simpa using h
+          have hrev : (w == x) = false := beq_eq_false_iff_ne.mpr hn.symm
+          have hf : equal = false := he.trans hrev
+          simp only [containsBits, containsComparisons, hword, hex, hf, h,
+            Bool.false_eq_true, if_false, List.contains_cons, hrev, Bool.false_or, Nat.mul_add, Nat.mul_one]
+          exact ⟨hrec.1, by have := hrec.2; omega⟩
+        · have hn : x = w := by simpa using h
+          have hrev : (w == x) = true := beq_iff_eq.mpr hn.symm
+          have ht : equal = true := he.trans hrev
+          simp only [containsBits, containsComparisons, hword, ht, h, if_true, List.contains_cons,
+            hrev, Bool.true_or, Nat.mul_one]
+          exact ⟨True.intro, Nat.succ_le_succ hb⟩
 
 /-- The dense row scan returns the same table with an explicit bit charge
     for its fixed-width word comparisons. -/
 def rowTableMetered (width : Nat) (candidates : List Word) : List Word × Nat :=
   (rowTable width candidates, (width + 1) * tableComparisons width candidates)
-
-theorem tableComparisons_le (width : Nat) (candidates : List Word) :
-    tableComparisons width candidates ≤ 2 ^ width * candidates.length := by
-  have h (ws : List Word) :
-      (ws.map (containsComparisons · candidates)).sum ≤ ws.length * candidates.length := by
-    induction ws with
-    | nil => simp
-    | cons w ws ih =>
-      have hw := containsComparisons_le w candidates
-      simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
-      omega
-  simpa [tableComparisons] using h (List.range (2 ^ width))
 
 theorem join_table_comparisons (width : Nat) (left right : List Word)
     (lhs rhs : Word → Word) (output : Word × Word → Word) :
@@ -108,21 +156,6 @@ theorem join_table_comparisons (width : Nat) (left right : List Word)
 theorem rowTableMetered_cost (width : Nat) (candidates : List Word) :
     (rowTableMetered width candidates).2 ≤ (width + 1) * (2 ^ width * candidates.length) :=
   Nat.mul_le_mul_left _ (tableComparisons_le _ _)
-
-def QuotientTree.nodes : QuotientTree → Nat
-  | .leaf .. => 1
-  | .join a b _ => a.nodes + b.nodes + 1
-
-/-- The worst-case number of row comparisons at each node.
-Leaves enumerate no more than eight local assignments.
-Each interior node compares child pairs, then scans its output domain
-against the compatible pairs. The latter scan is charged even if all
-pairs produce the same parent row. -/
-def QuotientTree.scanLimit : QuotientTree → Nat
-  | .leaf _ cut => 8 * 2 ^ cut.length
-  | .join a b cut =>
-    let pairs := 2 ^ a.cut.length * 2 ^ b.cut.length
-    a.scanLimit + b.scanLimit + pairs + 2 ^ cut.length * pairs
 
 theorem QuotientTree.cut_le (tree : QuotientTree) (cap : Nat) (h : tree.within cap) :
     tree.cut.length ≤ cap := by
@@ -192,6 +225,61 @@ theorem planned_log_rank_comparison_bits (f : Formula) (tree : QuotientTree)
     rw [Nat.add_mul, Nat.one_mul]
     omega
   exact Nat.mul_le_mul hk (planned_log_rank_scan_bound _ _ _ _ h)
+
+/-- Upper bound for the comparisons counted at all quotient terminals,
+    including terminals the evaluator may skip after an earlier error. -/
+def Plan.quotientComparisons : Plan → Nat
+  | .constant _ | .binary _ => 0
+  | .quotient _ _ t => (evaluateQuotientCounted t).2
+  | .product a b .. | .guard a b .. => a.quotientComparisons + b.quotientComparisons
+
+theorem Plan.quotientComparisons_le (p : Plan) (cap : Nat)
+    (hcap : p.quotientBounded cap) (hpaid : p.accounting.paid = true) :
+    p.quotientComparisons ≤ p.accounting.credit * (16 * (2 ^ cap) ^ 3) := by
+  induction p with
+  | constant => simp [quotientComparisons]
+  | binary => simp [quotientComparisons]
+  | quotient n f t =>
+    obtain ⟨ht, hf⟩ := hcap
+    have hn : t.nodes ≤ 2 * Accounting.budget f := by
+      have he := t.nodes_eq
+      rw [hf] at he
+      have len (f : Formula) : f.length ≤ Accounting.mass f := by
+        induction f with
+        | nil => simp [Accounting.mass]
+        | cons r rest ih => simp only [Accounting.mass, List.length_cons]; omega
+      have hm := len f
+      unfold Accounting.budget
+      omega
+    calc
+      (Plan.quotient n f t).quotientComparisons ≤ t.scanLimit := evaluateQuotientCounted_le t
+      _ ≤ t.nodes * (8 * (2 ^ cap) ^ 3) := t.scans_le cap ht
+      _ ≤ (2 * Accounting.budget f) * (8 * (2 ^ cap) ^ 3) := Nat.mul_le_mul_right _ hn
+      _ = (Plan.quotient n f t).accounting.credit * (16 * (2 ^ cap) ^ 3) := by
+        change (2 * Accounting.budget f) * (8 * (2 ^ cap) ^ 3) =
+          Accounting.budget f * (16 * (2 ^ cap) ^ 3)
+        have hmul : (2 : Nat) * 8 = 16 := rfl
+        rw [← hmul]
+        ac_rfl
+  | product a b credit fa fb ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hpaid
+    have hsum := Nat.add_le_add (ia hcap.1 hpaid.1.1) (ib hcap.2 hpaid.1.2)
+    rw [← Nat.add_mul] at hsum
+    exact Nat.le_trans hsum (Nat.mul_le_mul_right _ hpaid.2)
+  | guard a b credit word ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hpaid
+    have hsum := Nat.add_le_add (ia hcap.1 hpaid.1.1) (ib hcap.2 hpaid.1.2)
+    rw [← Nat.add_mul] at hsum
+    exact Nat.le_trans hsum (Nat.mul_le_mul_right _ hpaid.2)
+
+theorem Plan.log_rank_quotientComparisons (p : Plan) (inputBits factor rootBudget : Nat)
+    (hcap : p.quotientBounded (factor * (inputBits + 1).log2)) (hpaid : p.accounting.paid = true)
+    (hroot : p.accounting.credit ≤ rootBudget) :
+    p.quotientComparisons ≤ rootBudget * (16 * (inputBits + 1) ^ (factor * 3)) := by
+  rw [Nat.pow_mul]
+  exact Nat.le_trans (p.quotientComparisons_le _ hcap hpaid)
+    (Nat.mul_le_mul hroot (Nat.mul_le_mul_left _
+      (Nat.pow_le_pow_left (capped_width inputBits factor) 3)))
 
 /-- Word size is retained across each actual pivot reduction. Tags and
 vectors can use different widths, including one-bit affine row tags. -/

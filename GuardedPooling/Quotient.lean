@@ -15,6 +15,21 @@ inductive QuotientTree where
   | join (left right : QuotientTree) (boundary : List Word)
   deriving Repr
 
+def QuotientTree.formula : QuotientTree → Formula
+  | .leaf row _ => [row]
+  | .join a b _ => a.formula ++ b.formula
+
+def QuotientTree.nodes : QuotientTree → Nat
+  | .leaf .. => 1
+  | .join a b _ => a.nodes + b.nodes + 1
+
+theorem QuotientTree.nodes_eq (t : QuotientTree) : t.nodes + 1 = 2 * t.formula.length := by
+  induction t with
+  | leaf => rfl
+  | join a b ha hb =>
+    simp only [nodes, formula, List.length_append]
+    omega
+
 def QuotientTree.within (cap : Nat) : QuotientTree → Prop
   | .leaf _ cut => cut.length ≤ cap
   | .join a b cut => cut.length ≤ cap ∧ a.within cap ∧ b.within cap
@@ -53,6 +68,66 @@ private def balance (f : Formula) (cap : Nat) : Nat → List Group → Option Qu
     let next ← pairGroups f cap groups
     balance f cap fuel next
 
+private def groupRows (groups : List Group) : Formula :=
+  groups.flatMap (·.tree.formula)
+
+private theorem pairGroups_rows (f : Formula) (cap : Nat) (groups next : List Group)
+    (h : pairGroups f cap groups = some next) : groupRows next = groupRows groups := by
+  have aux (fuel : Nat) (gs out : List Group) (hn : gs.length ≤ fuel)
+      (ho : pairGroups f cap gs = some out) : groupRows out = groupRows gs := by
+    induction fuel generalizing gs out with
+    | zero =>
+      have he : gs = [] := List.length_eq_zero_iff.mp (by omega)
+      subst gs
+      have he' : [] = out := Option.some.inj ho
+      rw [he']
+    | succ fuel ih =>
+      rcases gs with _ | ⟨a, _ | ⟨b, rest⟩⟩
+      · have he : [] = out := Option.some.inj ho
+        rw [he]
+      · have he : [a] = out := Option.some.inj ho
+        rw [he]
+      · by_cases hc : (groupBoundary f a.start (a.count + b.count)).length > cap
+        · simp [pairGroups, hc] at ho
+        · cases hp : pairGroups f cap rest with
+          | none => simp [pairGroups, hc, hp, bind, Option.bind] at ho
+          | some joined =>
+            simp [pairGroups, hc, hp, bind, Option.bind] at ho
+            subst out
+            have hi := ih rest joined (by simp at hn; omega) hp
+            simp [groupRows, QuotientTree.formula, List.append_assoc]
+            exact hi
+  exact aux groups.length groups next (Nat.le_refl _) h
+
+private theorem balance_rows (f : Formula) (cap fuel : Nat) (groups : List Group)
+    (t : QuotientTree) (h : balance f cap fuel groups = some t) : t.formula = groupRows groups := by
+  induction fuel generalizing groups with
+  | zero =>
+    cases groups with
+    | nil => cases h
+    | cons a as =>
+      cases as with
+      | nil =>
+        have he : a.tree = t := Option.some.inj h
+        simp [← he, groupRows]
+      | cons b bs => cases h
+  | succ fuel ih =>
+    cases groups with
+    | nil =>
+      change balance f cap fuel [] = some t at h
+      exact ih _ h
+    | cons a as =>
+      cases as with
+      | nil =>
+        have he : a.tree = t := Option.some.inj h
+        simp [← he, groupRows]
+      | cons b bs =>
+        change (pairGroups f cap (a :: b :: bs)).bind (balance f cap fuel) = some t at h
+        cases hs : pairGroups f cap (a :: b :: bs) with
+        | none => simp [hs] at h
+        | some next =>
+          exact (ih next (by simpa [hs] using h)).trans (pairGroups_rows f cap _ next hs)
+
 /-- Every cut is tested before any row enumeration begins. -/
 def planQuotient (f : Formula) (cap : Nat) : Option QuotientTree := do
   let leaves ← f.zipIdx.mapM fun (row, i) =>
@@ -76,6 +151,45 @@ theorem planQuotient_within (f : Formula) (cap : Nat) (t : QuotientTree)
       · have he : tree = t := by simpa [hleaves, htree, hc] using h
         exact he ▸ (tree.check_exact cap).mp hc
       · simp [hleaves, htree, hc] at h
+
+theorem planQuotient_formula (f : Formula) (cap : Nat) (t : QuotientTree)
+    (h : planQuotient f cap = some t) : t.formula = f := by
+  let leaf := fun (row, i) =>
+    let cut := groupBoundary f i 1
+    if cut.length > cap then none else some (⟨i, 1, .leaf row cut⟩ : Group)
+  have rows (xs : List (List Form × Nat)) (ls : List Group) (h : xs.mapM leaf = some ls) :
+      groupRows ls = xs.map Prod.fst := by
+    induction xs generalizing ls with
+    | nil =>
+      have he : [] = ls := Option.some.inj h
+      subst ls
+      rfl
+    | cons x xs ih =>
+      obtain ⟨r, i⟩ := x
+      by_cases hc : (groupBoundary f i 1).length > cap
+      · have hx : leaf (r, i) = none := by simp [leaf, hc]
+        simp [List.mapM_cons, hx, bind, Option.bind] at h
+      · let g : Group := ⟨i, 1, .leaf r (groupBoundary f i 1)⟩
+        have hx : leaf (r, i) = some g := by simp [leaf, hc, g]
+        cases hs : xs.mapM leaf with
+        | none => simp [List.mapM_cons, hx, hs, bind, Option.bind] at h
+        | some rest =>
+          simp [List.mapM_cons, hx, hs, bind, Option.bind] at h
+          subst ls
+          simp [groupRows, g, QuotientTree.formula, ← ih rest hs]
+  change (do let leaves ← f.zipIdx.mapM leaf
+             let t ← balance f cap leaves.length leaves
+             if t.check cap then some t else none) = some t at h
+  cases hs : f.zipIdx.mapM leaf with
+  | none => simp [hs] at h
+  | some leaves =>
+    cases hb : balance f cap leaves.length leaves with
+    | none => simp [hs, hb] at h
+    | some result =>
+      by_cases hc : result.check cap = true
+      · have he : result = t := by simpa [hs, hb, hc] using h
+        exact he ▸ (balance_rows f cap _ _ result hb).trans (by simpa using rows _ _ hs)
+      · simp [hs, hb, hc] at h
 
 def pack (coordinates : List Word) (value : Word) : Word :=
   coordinates.foldr (fun w acc =>
@@ -800,10 +914,6 @@ private theorem spanEqual_exact (a b : List Word) :
   simp only [spanEqual, Bool.and_eq_true, spanIncludes_exact]
   exact ⟨fun h w => ⟨h.1 w, h.2 w⟩, fun h => ⟨fun w => (h w).mp, fun w => (h w).mpr⟩⟩
 
-def QuotientTree.formula : QuotientTree → Formula
-  | .leaf row _ => [row]
-  | .join a b _ => a.formula ++ b.formula
-
 def QuotientTree.validate (n : Nat) (exterior : List Word) : QuotientTree → Bool
   | .leaf clause cut =>
     decide (clause.length ≤ 3) && clause.all (fun l => l.1 < 2 ^ n) &&
@@ -870,5 +980,155 @@ theorem evaluate_rows_bound (t : QuotientTree) (m : Message) (h : evaluateQuotie
   cases t with
   | leaf clause cut => exact hf cut _ h
   | join a b cut => exact hf cut _ h
+
+theorem planQuotient_nodes (f : Formula) (cap : Nat) (t : QuotientTree)
+    (h : planQuotient f cap = some t) : t.nodes + 1 = 2 * f.length := by
+  rw [t.nodes_eq, planQuotient_formula _ _ _ h]
+
+private theorem leafCandidates_bound (clause : List Form) (cut cs : List Word)
+    (h : leafCandidates clause cut = .ok cs) : cs.length ≤ 8 := by
+  by_cases hw : clause.length > 3
+  · simp [leafCandidates, hw, bind, Except.bind, throw] at h
+  · cases hc : cut.mapM (coordinates (taggedBasis (clause.map Prod.fst))) with
+    | error e => simp [leafCandidates, hw, hc, bind, Except.bind, pure, Except.pure] at h
+    | ok output =>
+      simp [leafCandidates, hw, hc, bind, Except.bind, pure, Except.pure] at h
+      rw [← h, List.length_map]
+      have hb := List.length_filter_le
+        (p := fun value => leafTrue clause value && (equationBasis [] (leafEquations clause value)).isSome)
+        (l := List.range (2 ^ clause.length))
+      rw [List.length_range] at hb
+      exact Nat.le_trans hb (Nat.pow_le_pow_right (by decide) (Nat.le_of_not_gt hw))
+
+private theorem joinCandidates_bound (a b : Message) (cut cs : List Word)
+    (h : joinCandidates a b cut = .ok cs) : cs.length ≤ a.rows.length * b.rows.length := by
+  let common := intersection a.boundary b.boundary
+  change (do let lhs ← common.mapM (coordinates (taggedBasis a.boundary))
+             let rhs ← common.mapM (coordinates (taggedBasis b.boundary))
+             let output ← cut.mapM (coordinates (taggedBasis (a.boundary ++ b.boundary)))
+             pure ((compatiblePairs a.rows b.rows (pack lhs) (pack rhs)).map
+               (fun (x, y) => pack output (x ||| (y <<< a.boundary.length))))) = .ok cs at h
+  cases hl : common.mapM (coordinates (taggedBasis a.boundary)) with
+  | error msg => simp [hl, bind, Except.bind] at h
+  | ok lhs =>
+    cases hr : common.mapM (coordinates (taggedBasis b.boundary)) with
+    | error msg => simp [hl, hr, bind, Except.bind] at h
+    | ok rhs =>
+      cases ho : cut.mapM (coordinates (taggedBasis (a.boundary ++ b.boundary))) with
+      | error msg => simp [hl, hr, ho, bind, Except.bind] at h
+      | ok out =>
+        simp [hl, hr, ho, bind, Except.bind] at h
+        have he := Except.ok.inj (ε := String) h
+        rw [← he, List.length_map]
+        exact compatiblePairs_bound _ _ _ _
+
+def containsComparisons (w : Word) : List Word → Nat
+  | [] => 0
+  | x :: xs => if x == w then 1 else 1 + containsComparisons w xs
+
+theorem containsComparisons_le (w : Word) (xs : List Word) :
+    containsComparisons w xs ≤ xs.length := by
+  induction xs with
+  | nil => simp [containsComparisons]
+  | cons x xs ih =>
+    simp only [containsComparisons, List.length_cons]
+    split <;> omega
+
+def tableComparisons (width : Nat) (candidates : List Word) : Nat :=
+  ((List.range (2 ^ width)).map (containsComparisons · candidates)).sum
+
+theorem tableComparisons_le (width : Nat) (candidates : List Word) :
+    tableComparisons width candidates ≤ 2 ^ width * candidates.length := by
+  have h (ws : List Word) :
+      (ws.map (containsComparisons · candidates)).sum ≤ ws.length * candidates.length := by
+    induction ws with
+    | nil => simp
+    | cons w ws ih =>
+      have hw := containsComparisons_le w candidates
+      simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
+      omega
+  simpa [tableComparisons] using h (List.range (2 ^ width))
+
+private def finishCounted (cut : List Word) (candidates : Except String (List Word)) :
+    Except String Message × Nat :=
+  (finish cut candidates, match candidates with
+    | .error _ => 0
+    | .ok rows => tableComparisons cut.length rows)
+
+/-- Counts row comparisons in the evaluation, including work before an
+    error. For joins we charge a full Cartesian scan even if coordinate
+    lookup fails before that scan. This excludes key construction. -/
+def evaluateQuotientCounted : QuotientTree → Except String Message × Nat
+  | .leaf row cut => finishCounted cut (leafCandidates row cut)
+  | .join a b cut =>
+    let (ra, ca) := evaluateQuotientCounted a
+    match ra with
+    | .error msg => (.error msg, ca)
+    | .ok ma =>
+      let (rb, cb) := evaluateQuotientCounted b
+      match rb with
+      | .error msg => (.error msg, ca + cb)
+      | .ok mb =>
+        let (result, cc) := finishCounted cut (joinCandidates ma mb cut)
+        (result, ca + cb + ma.rows.length * mb.rows.length + cc)
+
+theorem evaluateQuotientCounted_result (t : QuotientTree) :
+    (evaluateQuotientCounted t).1 = evaluateQuotient t := by
+  induction t with
+  | leaf => rfl
+  | join a b cut ia ib =>
+    cases ha : evaluateQuotientCounted a with
+    | mk ra ca =>
+      cases hb : evaluateQuotientCounted b with
+      | mk rb cb =>
+        cases ra <;> cases rb <;>
+          simp [evaluateQuotientCounted, evaluateQuotient, finishCounted, finish, ha, hb,
+            ← ia, ← ib, bind, Except.bind]
+
+private theorem finishCounted_bound (cut : List Word) (candidates : Except String (List Word))
+    (n : Nat) (h : ∀ cs, candidates = .ok cs → cs.length ≤ n) :
+    (finishCounted cut candidates).2 ≤ 2 ^ cut.length * n := by
+  cases candidates with
+  | error => simp [finishCounted]
+  | ok rows => exact Nat.le_trans (tableComparisons_le _ _) (Nat.mul_le_mul_left _ (h _ rfl))
+
+def QuotientTree.scanLimit : QuotientTree → Nat
+  | .leaf _ cut => 8 * 2 ^ cut.length
+  | .join a b cut =>
+    let pairs := 2 ^ a.cut.length * 2 ^ b.cut.length
+    a.scanLimit + b.scanLimit + pairs + 2 ^ cut.length * pairs
+
+theorem evaluateQuotientCounted_le (t : QuotientTree) :
+    (evaluateQuotientCounted t).2 ≤ t.scanLimit := by
+  induction t with
+  | leaf clause cut =>
+    simpa [evaluateQuotientCounted, QuotientTree.scanLimit, Nat.mul_comm] using
+      finishCounted_bound cut (leafCandidates clause cut) 8 (leafCandidates_bound clause cut)
+  | join a b cut ia ib =>
+    cases ha : evaluateQuotientCounted a with
+    | mk ra ca =>
+      cases hb : evaluateQuotientCounted b with
+      | mk rb cb =>
+        simp only [ha, hb] at ia ib
+        cases ra with
+        | error msg =>
+          simp only [evaluateQuotientCounted, ha, QuotientTree.scanLimit]
+          omega
+        | ok ma =>
+          cases rb with
+          | error msg =>
+            simp only [evaluateQuotientCounted, ha, hb, QuotientTree.scanLimit]
+            omega
+          | ok mb =>
+            have hma : evaluateQuotient a = .ok ma := by
+              rw [← evaluateQuotientCounted_result, ha]
+            have hmb : evaluateQuotient b = .ok mb := by
+              rw [← evaluateQuotientCounted_result, hb]
+            have hp := Nat.mul_le_mul (evaluate_rows_bound _ _ hma).2 (evaluate_rows_bound _ _ hmb).2
+            have hc := finishCounted_bound cut (joinCandidates ma mb cut)
+              (ma.rows.length * mb.rows.length) (joinCandidates_bound ma mb cut)
+            have hq := Nat.mul_le_mul_left (2 ^ cut.length) hp
+            simp only [evaluateQuotientCounted, ha, hb, QuotientTree.scanLimit]
+            omega
 
 end GuardedPooling.Affine

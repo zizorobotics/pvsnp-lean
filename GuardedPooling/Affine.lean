@@ -985,6 +985,41 @@ theorem foldComplements_length (fuel : Nat) (f : CNF) :
         simp [hgt]
       exact Nat.le_trans (ih _) (Nat.le_of_not_gt hn)
 
+theorem foldComplements_width (fuel limit : Nat) (f : CNF)
+    (h : ∀ r ∈ f, r.length ≤ limit) : ∀ r ∈ foldComplements fuel f, r.length ≤ limit := by
+  have rotate (src rows : CNF) (state : CNF × CNF) (hin : ∀ r ∈ rows, r ∈ src)
+      (hw : ∀ r ∈ src, r.length ≤ limit)
+      (hs : ∀ r ∈ state.2, r.length ≤ limit) :
+      ∀ r ∈ (rows.foldl (complementStep src) state).2, r.length ≤ limit := by
+    induction rows generalizing state with
+    | nil => exact hs
+    | cons a rows ih =>
+      apply ih (complementStep src state a) (fun q hq => hin q (List.mem_cons_of_mem _ hq))
+      intro q hq
+      by_cases hc : a ∈ state.1
+      · exact hs q (by simpa [complementStep, hc] using hq)
+      · cases hi : chooseTwin src state.1 a with
+        | none => exact hs q (by simpa [complementStep, hc, hi] using hq)
+        | some i =>
+          have hm : q = a.eraseIdx i ∨ q ∈ state.2 := by simpa [complementStep, hc, hi] using hq
+          rcases hm with rfl | hm
+          · exact Nat.le_trans (List.eraseIdx_sublist _ _).length_le (hw a (hin a (by simp)))
+          · exact hs q hm
+  induction fuel generalizing f with
+  | zero => exact h
+  | succ fuel ih =>
+    let next := (sweepResidual f (complementSweep f)).eraseDups
+    change ∀ r ∈ (if (complementSweep f).1.isEmpty || decide (f.length < next.length)
+      then f else foldComplements fuel next), r.length ≤ limit
+    split
+    · exact h
+    · apply ih
+      intro r hr
+      rcases List.mem_append.mp (List.mem_eraseDups.mp hr) with hm | hm
+      · exact rotate f (f.mergeSort signedLex) ([], [])
+          (fun r hr => List.mem_mergeSort.mp hr) h (by simp) r hm
+      · exact h r (List.mem_filter.mp hm).1
+
 def failedParity : Clause → Bool
   | [] => false
   | l :: rest => xor (!l.2) (failedParity rest)
@@ -1181,6 +1216,76 @@ def canonicalInput (input : CNF) : CNF :=
   let f := sortedCNF input
   (foldComplements f.length f).mergeSort signedLex
 
+theorem eraseDups_length_le {α : Type} [BEq α] (xs : List α) :
+    xs.eraseDups.length ≤ xs.length := by
+  have scan (rest acc : List α) :
+      (List.eraseDupsBy.loop (· == ·) rest acc).length ≤ rest.length + acc.length := by
+    induction rest generalizing acc with
+    | nil => simp [List.eraseDupsBy.loop]
+    | cons x rest ih =>
+      simp only [List.eraseDupsBy.loop]
+      split
+      · have h := ih acc
+        simp only [List.length_cons] at h ⊢
+        omega
+      · have h := ih (x :: acc)
+        simp only [List.length_cons] at h ⊢
+        omega
+  simpa [List.eraseDups, List.eraseDupsBy] using scan xs []
+
+theorem sortedCNF_length (input : CNF) : (sortedCNF input).length ≤ input.length := by
+  unfold sortedCNF
+  exact Nat.le_trans (eraseDups_length_le _) (List.length_filterMap_le _ _)
+
+theorem canonicalInput_length (input : CNF) : (canonicalInput input).length ≤ input.length := by
+  rw [canonicalInput, List.length_mergeSort]
+  exact Nat.le_trans (foldComplements_length _ _) (sortedCNF_length _)
+
+theorem normalize_length (f : Formula) : (normalize f).length ≤ f.length := by
+  unfold normalize
+  rw [List.length_mergeSort]
+  exact Nat.le_trans (eraseDups_length_le _) (List.length_filterMap_le _ _)
+
+theorem normalize_width (f : Formula) (maxWidth : Nat)
+    (h : ∀ r ∈ f, r.length ≤ maxWidth) :
+    ∀ r ∈ normalize f, r.length ≤ maxWidth := by
+  intro r hr
+  obtain ⟨old, hm, ho⟩ := List.mem_filterMap.mp
+    (List.mem_eraseDups.mp (List.mem_mergeSort.mp hr))
+  by_cases he : old.any (trivialLiteral old) = true
+  · simp [normalizeRow, he] at ho
+  · have hrow : cleanRow old = r := by simpa [normalizeRow, he] using ho
+    rw [← hrow, cleanRow, List.length_mergeSort]
+    exact Nat.le_trans (eraseDups_length_le _) (Nat.le_trans (List.length_filter_le ..) (h old hm))
+
+theorem extractParities_rows_le (f : CNF) :
+    (extractParities f).1.length ≤ 2 * f.length * f.length := by
+  have bucket (xs : List Nat) (b : Bool) : (extractBucket f xs b).1.length ≤ f.length := by
+    unfold extractBucket
+    dsimp only
+    split
+    · simp
+    · exact List.length_filter_le ..
+  have each (xs : List Nat) : (extractScope f xs).1.length ≤ 2 * f.length := by
+    unfold extractScope
+    split
+    · have hl := List.length_filter_le (p := fun r => scope r == xs) (l := f)
+      exact Nat.le_trans hl (by omega)
+    · have h := Nat.add_le_add (bucket xs false) (bucket xs true)
+      simpa [ParitySystem.combine, Nat.two_mul] using h
+  have fold (scopes : List (List Nat)) :
+      ((scopes.map (extractScope f)).foldr ParitySystem.combine ([], [])).1.length ≤
+        2 * f.length * scopes.length := by
+    induction scopes with
+    | nil => simp
+    | cons xs rest ih =>
+      simp only [List.map_cons, List.foldr_cons, ParitySystem.combine, List.length_append, List.length_cons]
+      rw [Nat.mul_add, Nat.mul_one]
+      have h := each xs
+      omega
+  exact Nat.le_trans (fold _) (Nat.mul_le_mul_left _ (by
+    simpa using eraseDups_length_le (f.map scope)))
+
 theorem canonicalInput_exact (input : CNF) (s : Env) :
     Models s (canonicalInput input) ↔ Models s input := by
   have hm : Models s (canonicalInput input) ↔
@@ -1203,6 +1308,40 @@ def compileLiteral (vars : List Nat) (fs : Array Form) (l : Lit) : Except String
 def compileResidual (vars : List Nat) (fs : Array Form) (f : CNF) : Except String Formula :=
   f.mapM fun row => row.mapM (compileLiteral vars fs)
 
+private theorem mapM_sizes {α β : Type} (map : α → Except String β)
+    (xs : List α) (ys : List β) (h : xs.mapM map = .ok ys) :
+    xs.length = ys.length ∧ ∀ y ∈ ys, ∃ x ∈ xs, map x = .ok y := by
+  induction xs generalizing ys with
+  | nil =>
+    have he : [] = ys := Except.ok.inj h
+    simp [← he]
+  | cons x xs ih =>
+    rw [List.mapM_cons] at h
+    cases hx : map x with
+    | error msg => rw [hx] at h; cases h
+    | ok y =>
+      cases hs : xs.mapM map with
+      | error msg => rw [hx, hs] at h; cases h
+      | ok rest =>
+        rw [hx, hs] at h
+        have he : y :: rest = ys := Except.ok.inj h
+        subst ys
+        obtain ⟨hl, hem⟩ := ih rest hs
+        refine ⟨by simp [hl], fun z hz => ?_⟩
+        rcases List.mem_cons.mp hz with rfl | hz
+        · exact ⟨x, by simp, hx⟩
+        · obtain ⟨a, ha, eq⟩ := hem z hz
+          exact ⟨a, List.mem_cons_of_mem _ ha, eq⟩
+
+theorem compileResidual_sizes (vars : List Nat) (fs : Array Form) (f : CNF) (out : Formula)
+    (h : compileResidual vars fs f = .ok out) :
+    out.length = f.length ∧ ∀ row ∈ out, ∃ r ∈ f, row.length = r.length := by
+  have hm : f.mapM (fun r : Clause => r.mapM (compileLiteral vars fs)) = .ok out := h
+  obtain ⟨hl, hp⟩ := mapM_sizes (fun r : Clause => r.mapM (compileLiteral vars fs)) f out hm
+  refine ⟨hl.symm, fun r hr => ?_⟩
+  obtain ⟨raw, hm, he⟩ := hp r hr
+  exact ⟨raw, hm, (mapM_sizes _ _ _ he).1.symm⟩
+
 def finishPreprocess (vars : List Nat) (p : ParitySystem) : Except String Preprocessed :=
   let equations := p.2.map fun (vs, rhs) => (parityMask vars vs, rhs)
   match parameterize vars.length equations with
@@ -1215,5 +1354,108 @@ def preprocess (input : CNF) : Except String Preprocessed :=
   else
     let f := canonicalInput input
     finishPreprocess (occurringVars f) (extractParities f)
+
+theorem preprocess_sizes (input : CNF) (n : Nat) (rows : Formula)
+    (h : preprocess input = .ok (.residual n rows)) :
+    (∀ row ∈ rows, row.length ≤ 3) ∧ rows.length ≤ 2 * input.length * input.length := by
+  let f := canonicalInput input
+  let p := extractParities f
+  let vars := occurringVars f
+  let es := p.2.map fun (vs, rhs) => (parityMask vars vs, rhs)
+  have hsorted : ∀ r ∈ sortedCNF input, r.length ≤ 3 := by
+    by_cases hc : ((sortedCNF input).any (fun row => decide (row.length > 3))) = true
+    · unfold preprocess at h
+      rw [if_pos hc] at h
+      cases h
+    · intro r hr
+      exact Nat.le_of_not_gt (fun hgt => hc (List.any_eq_true.mpr ⟨r, hr, by simp [hgt]⟩))
+  have hw : ∀ r ∈ f, r.length ≤ 3 := by
+    intro r hr
+    have hm : r ∈ foldComplements (sortedCNF input).length (sortedCNF input) :=
+      List.mem_mergeSort.mp hr
+    exact foldComplements_width _ _ _ hsorted r hm
+  have hfinish : finishPreprocess vars p = .ok (.residual n rows) := by
+    unfold preprocess at h
+    split at h
+    · cases h
+    · exact h
+  change (match parameterize vars.length es with
+    | none => Except.ok Preprocessed.contradictory
+    | some fs => (compileResidual vars fs p.1).map fun fo => .residual vars.length (normalize fo))
+      = Except.ok (.residual n rows) at hfinish
+  cases hp : parameterize vars.length es with
+  | none => rw [hp] at hfinish; cases hfinish
+  | some fs =>
+    simp only [hp] at hfinish
+    cases hc : compileResidual vars fs p.1 with
+    | error msg => rw [hc] at hfinish; cases hfinish
+    | ok fo =>
+      rw [hc] at hfinish
+      have he : Preprocessed.residual vars.length (normalize fo) = .residual n rows := Except.ok.inj hfinish
+      cases he
+      obtain ⟨hl, hz⟩ := compileResidual_sizes vars fs p.1 fo hc
+      refine ⟨normalize_width _ _ (fun r hr => ?_), ?_⟩
+      · obtain ⟨old, hold, he⟩ := hz r hr
+        rw [he]
+        exact hw old ((extractParities_supported f).1 old hold)
+      · have hs := normalize_length fo
+        rw [hl] at hs
+        exact Nat.le_trans hs (Nat.le_trans (extractParities_rows_le f)
+          (Nat.mul_le_mul (Nat.mul_le_mul_left _ (canonicalInput_length input)) (canonicalInput_length input)))
+
+theorem preprocess_dimension_le (input : CNF) (n : Nat) (rows : Formula)
+    (h : preprocess input = .ok (.residual n rows)) : n ≤ 3 * input.length := by
+  let f := canonicalInput input
+  let vars := occurringVars f
+  let p := extractParities f
+  let es := p.2.map fun (vs, rhs) => (parityMask vars vs, rhs)
+  have hn : n = vars.length := by
+    have hfin : finishPreprocess vars p = .ok (.residual n rows) := by
+      unfold preprocess at h
+      split at h
+      · cases h
+      · exact h
+    change (match parameterize vars.length es with
+      | none => Except.ok Preprocessed.contradictory
+      | some fs => (compileResidual vars fs p.1).map fun fo => .residual vars.length (normalize fo))
+        = .ok (.residual n rows) at hfin
+    cases hp : parameterize vars.length es with
+    | none => rw [hp] at hfin; cases hfin
+    | some fs =>
+      simp only [hp] at hfin
+      cases hc : compileResidual vars fs p.1 with
+      | error msg => rw [hc] at hfin; cases hfin
+      | ok compiled =>
+        rw [hc] at hfin
+        have he : Preprocessed.residual vars.length (normalize compiled) = .residual n rows :=
+          Except.ok.inj hfin
+        cases he
+        rfl
+  have hsorted : ∀ r ∈ sortedCNF input, r.length ≤ 3 := by
+    by_cases hc : ((sortedCNF input).any (fun row => decide (row.length > 3))) = true
+    · unfold preprocess at h
+      rw [if_pos hc] at h
+      cases h
+    · intro r hr
+      exact Nat.le_of_not_gt (fun hgt => hc (List.any_eq_true.mpr ⟨r, hr, by simp [hgt]⟩))
+  have hwidth : ∀ r ∈ f, r.length ≤ 3 := by
+    intro r hr
+    have hm : r ∈ foldComplements (sortedCNF input).length (sortedCNF input) :=
+      List.mem_mergeSort.mp hr
+    exact foldComplements_width _ _ _ hsorted r hm
+  have sumWidth (cs : CNF) (h : ∀ r ∈ cs, r.length ≤ 3) :
+      (cs.flatMap scope).length ≤ 3 * cs.length := by
+    induction cs with
+    | nil => simp
+    | cons r rs ih =>
+      have hr := h r (by simp)
+      have ht := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+      simp only [List.flatMap_cons, List.length_append, List.length_cons, scope, List.length_map]
+      omega
+  rw [hn]
+  have hv : vars.length ≤ (f.flatMap scope).length := by
+    simpa [vars, occurringVars] using eraseDups_length_le (f.flatMap scope)
+  exact Nat.le_trans hv (Nat.le_trans (sumWidth f hwidth)
+    (Nat.mul_le_mul_left _ (canonicalInput_length input)))
 
 end GuardedPooling.Affine

@@ -16,12 +16,84 @@ inductive Decodes (numVars : Nat) : List Int → List Int → CNF → Prop where
       Decodes numVars (pending ++ [x]) rest rows →
         Decodes numVars pending (x :: rest) rows
 
+private def tokenChars (cs : List Char) : List (List Char) :=
+  (((cs.filter (· != '\r')).splitOnP fun c => c == ' ' || c == '\t')).filter
+    (fun word => !word.isEmpty)
+
 def tokens (line : String) : List String :=
-  ((line.replace "\t" " ").replace "\r" "").splitOn " " |>.filter (· != "")
+  (tokenChars line.toList).map String.ofList
 
 def lines (input : String) : List (List String) :=
-  ((input.splitOn "\n").map tokens).filter fun xs =>
-    !xs.isEmpty && xs.head? != some "c"
+  (((input.toList.splitOn '\n').map tokenChars).map fun row => row.map String.ofList).filter
+    (fun xs => !xs.isEmpty && xs.head? != some "c")
+
+private theorem split_flatten_length_le {α : Type} (sep : α → Bool) (xs : List α) :
+    (xs.splitOnP sep).flatten.length ≤ xs.length := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.splitOnP_cons_eq_if_modifyHead]
+    by_cases h : sep x = true
+    · simpa [h] using Nat.le_trans ih (Nat.le_succ _)
+    · have hn := List.splitOnP_ne_nil sep xs
+      cases he : xs.splitOnP sep with
+      | nil => exact (hn he).elim
+      | cons first rest =>
+        simp only [he, List.flatten_cons, List.length_append] at ih
+        have hf : sep x = false := by simpa using h
+        simp only [hf, Bool.false_eq_true, if_false, List.modifyHead,
+          List.flatten_cons, List.length_append, List.length_cons]
+        omega
+
+private theorem nonemptyTokens_le {α : Type} (xs : List (List α)) :
+    (xs.filter fun x => !x.isEmpty).length ≤ xs.flatten.length := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    cases x <;> simp only [List.filter_cons, List.isEmpty_nil, Bool.not_true, List.isEmpty_cons,
+      Bool.not_false, ite_true, Bool.false_eq_true, if_false, List.flatten_cons,
+      List.nil_append, List.length_cons, List.length_append]
+    · exact ih
+    · omega
+
+private theorem tokenChars_le (cs : List Char) : (tokenChars cs).length ≤ cs.length := by
+  unfold tokenChars
+  exact Nat.le_trans (nonemptyTokens_le _)
+    (Nat.le_trans (split_flatten_length_le _ _) (List.length_filter_le ..))
+
+theorem lines_token_count (input : String) : (lines input).flatten.length ≤ input.toList.length := by
+  let kept := ((input.toList.splitOn '\n').map tokenChars).map fun row => row.map String.ofList
+  have hs (xs : List (List Char)) :
+      ((xs.map tokenChars).map fun row => row.map String.ofList).flatten.length ≤ xs.flatten.length := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simp only [List.map_cons, List.flatten_cons, List.length_append, List.length_map]
+      exact Nat.add_le_add (tokenChars_le x) ih
+  have filterFlatten (xs : List (List String)) (keep : List String → Bool) :
+      (xs.filter keep).flatten.length ≤ xs.flatten.length := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      cases h : keep x <;> simp only [List.filter_cons, h, Bool.false_eq_true, if_false, if_true,
+        List.flatten_cons, List.length_append] <;> omega
+  have ht : (lines input).flatten.length ≤ kept.flatten.length :=
+    filterFlatten kept _
+  exact Nat.le_trans ht (Nat.le_trans (hs _)
+    (by simpa [List.splitOn_eq_splitOnP] using split_flatten_length_le (· == '\n') input.toList))
+
+theorem chars_le_utf8Bytes (input : String) : input.toList.length ≤ input.utf8ByteSize := by
+  have aux (cs : List Char) :
+      cs.length ≤ (cs.flatMap String.utf8EncodeChar).length := by
+    induction cs with
+    | nil => simp
+    | cons c cs ih =>
+      simp only [List.length_cons, List.flatMap_cons, List.length_append, String.length_utf8EncodeChar]
+      have hp := Char.utf8Size_pos c
+      omega
+  have he : input.toList.utf8Encode = input.toByteArray := by simp [← String.toByteArray_ofList]
+  rw [String.utf8ByteSize, ← he]
+  simpa [List.utf8Encode] using aux input.toList
 
 def readInt (token : String) : Except String Int :=
   match token.toInt? with
@@ -291,5 +363,20 @@ theorem parseDimacs_tokenMass (input : String) (f : CNF) (h : parseDimacs input 
           have he : x :: rest = xs := Except.ok.inj h
           simp [← he, ih _ hs]
   exact ⟨body, v, m, hlines, by simpa [sameLength _ _ hint] using hd.tokenMass⟩
+
+theorem tokenMass_le_bytes (input : String) (f : CNF) (h : parseDimacs input = .ok f) :
+    tokenMass f ≤ input.utf8ByteSize := by
+  obtain ⟨body, v, m, hl, hm⟩ := parseDimacs_tokenMass input f h
+  have ht := lines_token_count input
+  rw [hl] at ht
+  simp only [List.flatten_cons, List.length_append, List.length_cons, List.length_nil] at ht
+  exact Nat.le_trans (by omega) (chars_le_utf8Bytes input)
+
+theorem length_le_tokenMass (f : CNF) : f.length ≤ tokenMass f := by
+  induction f with
+  | nil => simp [tokenMass]
+  | cons r rs ih =>
+    simp only [tokenMass, List.map_cons, List.sum_cons, List.length_cons] at ih ⊢
+    omega
 
 end GuardedPooling.Dimacs

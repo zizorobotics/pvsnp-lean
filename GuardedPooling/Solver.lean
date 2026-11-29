@@ -347,7 +347,7 @@ inductive Plan where
 def Plan.accounting : Plan → Accounting.Plan
   | .constant v => .leaf v 1
   | .binary f => .leaf false (Accounting.budget f)
-  | .quotient _ _ _ => .leaf false 1
+  | .quotient _ f _ => .leaf false (Accounting.budget f)
   | .product a b credit _ _ => .product a.accounting b.accounting credit
   | .guard a b credit _ => .guard a.accounting b.accounting credit
 
@@ -398,6 +398,101 @@ private def buildPlanMetered (dimension cap : Nat) :
 private def buildPlan (dimension cap fuel : Nat) (f : Formula) : Except String (Option Plan) :=
   (buildPlanMetered dimension cap fuel f).1
 
+/-- Resource invariant inherited from the checked quotient planner. -/
+def Plan.quotientBounded (cap : Nat) : Plan → Prop
+  | .constant _ | .binary _ => True
+  | .quotient _ f t => t.within cap ∧ t.formula = f
+  | .product a b .. | .guard a b .. => a.quotientBounded cap ∧ b.quotientBounded cap
+
+private theorem planningStep_done_bounded (n cap : Nat) (f : Formula) (p : Plan)
+    (h : planningStep n cap f = .done (.ok (some p))) : p.quotientBounded cap := by
+  rcases f with _ | ⟨row, rest⟩
+  · cases h
+    trivial
+  cases row with
+  | nil =>
+    cases h
+    trivial
+  | cons l ls =>
+    unfold planningStep at h
+    cases hc : components ( (l :: ls) :: rest) with
+    | error msg => simp [hc] at h
+    | ok info =>
+      obtain ⟨groups, independent⟩ := info
+      simp only [hc] at h
+      split at h
+      · cases h
+      · split at h
+        · cases h
+          trivial
+        · split at h
+          · cases h
+          · cases ht : planQuotient ((l :: ls) :: rest) cap with
+            | none => simp [ht] at h
+            | some t =>
+              simp [ht] at h
+              subst p
+              exact ⟨planQuotient_within _ _ _ ht, planQuotient_formula _ _ _ ht⟩
+
+private theorem planningStep_split_bounded (n cap : Nat) (f a b : Formula) (join : Plan → Plan → Plan)
+    (h : planningStep n cap f = .split a b join) (pa pb : Plan)
+    (ha : pa.quotientBounded cap) (hb : pb.quotientBounded cap) : (join pa pb).quotientBounded cap := by
+  rcases f with _ | ⟨row, rest⟩
+  · cases h
+  cases row with
+  | nil => cases h
+  | cons l ls =>
+    unfold planningStep at h
+    cases hc : components ((l :: ls) :: rest) with
+    | error msg => simp [hc] at h
+    | ok info =>
+      obtain ⟨groups, independent⟩ := info
+      simp only [hc] at h
+      split at h
+      · cases h
+        exact ⟨ha, hb⟩
+      · split at h
+        · cases h
+        · split at h
+          · cases h
+            exact ⟨ha, hb⟩
+          · cases h
+
+theorem buildPlan_quotientBounded (n cap fuel : Nat) (f : Formula) (p : Plan)
+    (h : buildPlan n cap fuel f = .ok (some p)) : p.quotientBounded cap := by
+  induction fuel generalizing f p with
+  | zero => cases h
+  | succ fuel ih =>
+    simp only [buildPlan, buildPlanMetered] at h
+    cases hs : planningStep n cap f with
+    | done result => exact planningStep_done_bounded n cap f p (by simpa [hs] using h)
+    | split a b join =>
+      simp only [hs] at h
+      by_cases hc : Accounting.budget a + Accounting.budget b > Accounting.budget f
+      · rw [if_pos hc] at h
+        cases h
+      · rw [if_neg hc] at h
+        cases ha : buildPlanMetered n cap fuel a with
+        | mk ra ca =>
+          cases ra with
+          | error msg => simp [ha] at h
+          | ok pa =>
+            cases hb : buildPlanMetered n cap fuel b with
+            | mk rb cb =>
+              cases rb with
+              | error msg => simp [ha, hb, Except.map] at h
+              | ok pb =>
+                cases pa with
+                | none => simp [ha, hb, Except.map, bind, Option.bind] at h
+                | some pa =>
+                  cases pb with
+                  | none => simp [ha, hb, Except.map, bind, Option.bind] at h
+                  | some pb =>
+                    simp [ha, hb, Except.map, bind, Option.bind, pure] at h
+                    subst p
+                    exact planningStep_split_bounded n cap f a b join hs pa pb
+                      (ih a pa (by simp [buildPlan, ha])) (ih b pb (by simp [buildPlan, hb]))
+
 /-- Charges every recursive planner visit, including rejected and failed plans. -/
 theorem buildPlan_visits_bound (dimension cap fuel : Nat) (f : Formula) :
     (buildPlanMetered dimension cap fuel f).2 + 1 ≤ 2 * Accounting.budget f := by
@@ -431,6 +526,13 @@ theorem buildPlan_visits_bound (dimension cap fuel : Nat) (f : Formula) :
           | ok result =>
             cases hr : buildPlanMetered dimension cap fuel b with
             | mk result bv => simp only [hl, hr] at ha hb ⊢; omega
+
+def planningVisits (dimension cap : Nat) (f : Formula) : Nat :=
+  (buildPlanMetered dimension cap (Accounting.budget f) f).2
+
+theorem planningVisits_bound (dimension cap : Nat) (f : Formula) :
+    planningVisits dimension cap f + 1 ≤ 2 * Accounting.budget f :=
+  buildPlan_visits_bound dimension cap _ f
 
 private def sameClauses (a b : Formula) : Bool :=
   a.all b.contains && b.all a.contains
@@ -609,5 +711,44 @@ theorem solve_exact (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
           have hv : runPlan n rows (Accounting.budget rows) plan = .ok (.verdict b nodes) := by
             simpa [solve, hp, he, bind, Except.bind] using h
           exact (runPlan_exact _ _ _ _ _ _ hv).trans (preprocess_exact f _ hp)
+
+/-- The plan used by a non-preprocessing verdict has the same budget
+    and rank invariants as the executable's planner. -/
+theorem solve_plan_resources (f : CNF) (cap : Nat) (b : Bool) (nodes : Nat)
+    (h : solve f cap = .ok (.verdict b nodes)) :
+    (preprocess f = .ok .contradictory ∧ b = false ∧ nodes = 1) ∨
+      ∃ n rows p, preprocess f = .ok (.residual n rows) ∧
+        buildPlan n cap (Accounting.budget rows) rows = .ok (some p) ∧
+        runPlan n rows (Accounting.budget rows) p = .ok (.verdict b nodes) ∧
+        p.quotientBounded cap ∧ p.accounting.paid = true ∧ p.accounting.credit ≤ Accounting.budget rows := by
+  cases hp : preprocess f with
+  | error msg => simp [solve, hp, bind, Except.bind] at h
+  | ok pre =>
+    cases pre with
+    | contradictory =>
+      left
+      simp [solve, hp, bind, Except.bind] at h
+      change Except.ok (ε := String) (Outcome.verdict false 1) = .ok (.verdict b nodes) at h
+      simp at h
+      exact ⟨rfl, h.1, h.2.symm⟩
+    | residual n rows =>
+      cases he : buildPlan n cap (Accounting.budget rows) rows with
+      | error msg => simp [solve, hp, he, bind, Except.bind] at h
+      | ok plan =>
+        cases plan with
+        | none =>
+          simp [solve, hp, he, bind, Except.bind] at h
+          change Except.ok (ε := String) Outcome.outside = .ok (.verdict b nodes) at h
+          cases h
+        | some p =>
+          have hv : runPlan n rows (Accounting.budget rows) p = .ok (.verdict b nodes) := by
+            simpa [solve, hp, he, bind, Except.bind] using h
+          right
+          refine ⟨n, rows, p, rfl, he, hv, buildPlan_quotientBounded _ _ _ _ _ he, ?_⟩
+          by_cases hcheck : (p.accounting.paid && decide (p.accounting.credit ≤ Accounting.budget rows)) = true
+          · simpa using hcheck
+          · unfold runPlan at hv
+            rw [if_neg hcheck] at hv
+            cases hv
 
 end GuardedPooling.Affine
