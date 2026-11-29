@@ -329,7 +329,7 @@ theorem reduceMetered_cost (vBits tBits : Nat) (basis : Basis) (input : Row) :
 
 /-- Charge a word operation using quadratic bit-cost RAM arithmetic.
     The two widths cover the vector and tag, and their bit positions. -/
-private def eliminationCharge (vectorBits tagBits : Nat) : Nat :=
+def eliminationCharge (vectorBits tagBits : Nat) : Nat :=
   (vectorBits + tagBits + 2)^2
 
 private def placePivotVisits (pivot : Nat) : Basis → Nat
@@ -989,5 +989,549 @@ theorem Plan.log_rank_quotientPackingCost (p : Plan) (inputBits factor rootBudge
     (Nat.mul_le_mul hroot (Nat.mul_le_mul_left _ (Nat.mul_le_mul
       (Nat.pow_le_pow_left (capped_width inputBits factor) 2)
       (packingJoinLimit_mono (Nat.mul_le_mul_left _ (Nat.log2_le_self _))))))
+
+
+private def reduceAllCounted (width : Nat) (basis : Basis) : List Word → Bool × Nat
+  | [] => (true, 0)
+  | w :: ws =>
+    let row := reduceMetered width width basis ⟨w, 0⟩
+    let charge := row.2 + (width + 1)
+    if row.1.vector == 0 then
+      let rest := reduceAllCounted width basis ws
+      (rest.1, charge + rest.2)
+    else (false, charge)
+
+private theorem reduceAllCounted_result (width : Nat) (basis : Basis) (ws : List Word) :
+    (reduceAllCounted width basis ws).1 = ws.all (fun w => (reduce basis ⟨w, 0⟩).vector == 0) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [reduceAllCounted, reduceMetered_result, List.all_cons]
+    cases (reduce basis ⟨w, 0⟩).vector == 0 <;> simp [ih]
+
+private theorem reduceAllCounted_cost (width : Nat) (basis : Basis) (ws : List Word) :
+    (reduceAllCounted width basis ws).2 ≤
+      ws.length * (basis.length * (1 + width + width) + (width + 1)) := by
+  induction ws with
+  | nil => simp [reduceAllCounted]
+  | cons w ws ih =>
+    have hw := reduceMetered_cost width width basis ⟨w, 0⟩
+    simp only [reduceAllCounted, List.length_cons, Nat.add_mul, Nat.one_mul]
+    split <;> omega
+
+private def inclusionCharge (width : Nat) (a b : List Word) : Bool × Nat :=
+  let basis := spanFoldCounted width [] b
+  let checked := reduceAllCounted width basis.1 a
+  (checked.1, basis.2 + checked.2)
+
+private theorem inclusionCharge_result (width : Nat) (a b : List Word) :
+    (inclusionCharge width a b).1 = spanIncludes a b := by
+  simp [inclusionCharge, reduceAllCounted_result, spanFoldCounted_result, spanIncludes, spanBasis]
+
+def inclusionLimit (width size : Nat) : Nat :=
+  size * (eliminationCharge width width * (2 * size + 3)) +
+    size * (size * (1 + width + width) + (width + 1))
+
+private theorem inclusionCharge_le (width : Nat) (a b : List Word) (size : Nat)
+    (ha : a.length ≤ size) (hb : b.length ≤ size) :
+    (inclusionCharge width a b).2 ≤ inclusionLimit width size := by
+  let basis := spanFoldCounted width [] b
+  have hbasis : basis.1.length ≤ size :=
+    Nat.le_trans (by simpa [basis] using spanFoldCounted_length width [] b) hb
+  unfold inclusionLimit
+  apply Nat.add_le_add
+  · apply Nat.le_trans (spanFoldCounted_cost width [] b)
+    apply Nat.mul_le_mul hb
+    apply Nat.mul_le_mul_left
+    simp only [List.length_nil, Nat.zero_add]
+    omega
+  · apply Nat.le_trans (reduceAllCounted_cost width basis.1 a)
+    exact Nat.mul_le_mul ha (Nat.add_le_add_right (Nat.mul_le_mul_right _ hbasis) _)
+
+private def validationSpanCounted (n : Nat) (cut localForms exterior : List Word) : Bool × Nat :=
+  let shared := intersectionCounted n localForms exterior
+  let forward := inclusionCharge n cut shared.1
+  if forward.1 then
+    let reverse := inclusionCharge n shared.1 cut
+    (reverse.1, shared.2 + forward.2 + reverse.2)
+  else (false, shared.2 + forward.2)
+
+private theorem validationSpanCounted_result (n : Nat) (cut localForms exterior : List Word) :
+    (validationSpanCounted n cut localForms exterior).1 =
+      spanEqual cut (intersection localForms exterior) := by
+  simp only [validationSpanCounted, intersectionCounted_result, inclusionCharge_result, spanEqual]
+  cases spanIncludes cut (intersection localForms exterior) <;> rfl
+
+/-- Algebraic work at one quotient validation node. -/
+def quotientValidationNodeLimit (width size : Nat) : Nat :=
+  size * (eliminationCharge width width * (4 * size + 7)) + size + 1 +
+    2 * inclusionLimit width size
+
+private theorem validationSpanCounted_le (n : Nat) (cut localForms exterior : List Word) (size : Nat)
+    (hc : cut.length ≤ size) (hf : localForms.length + exterior.length ≤ size) :
+    (validationSpanCounted n cut localForms exterior).2 ≤ quotientValidationNodeLimit n size := by
+  let shared := intersectionCounted n localForms exterior
+  have hs : shared.1.length ≤ size := by
+    dsimp only [shared]
+    rw [intersectionCounted_result]
+    exact Nat.le_trans (intersection_length_le_left _ _) (by omega)
+  have hi : shared.2 ≤ size * (eliminationCharge n n * (4 * size + 7)) + size + 1 := by
+    apply Nat.le_trans (intersectionCounted_cost _ _ _)
+    apply Nat.add_le_add_right
+    apply Nat.add_le_add _ hf
+    exact Nat.mul_le_mul hf (Nat.mul_le_mul_left _ (by omega))
+  have hfor := inclusionCharge_le n cut shared.1 size hc hs
+  have hrev := inclusionCharge_le n shared.1 cut size hs hc
+  unfold validationSpanCounted quotientValidationNodeLimit
+  change (if (inclusionCharge n cut shared.1).1 then
+    ((inclusionCharge n shared.1 cut).1, shared.2 + (inclusionCharge n cut shared.1).2 +
+      (inclusionCharge n shared.1 cut).2)
+    else (false, shared.2 + (inclusionCharge n cut shared.1).2)).2 ≤ _
+  split <;> omega
+
+/-- Meter the intersection and span checks in quotient certificate
+validation. Preserve the validator's left-to-right short-circuit order. -/
+def QuotientTree.validateAlgebraCounted (n : Nat) (exterior : List Word) :
+    QuotientTree → Bool × Nat
+  | .leaf clause cut =>
+    if decide (clause.length ≤ 3) && clause.all (fun l => l.1 < 2 ^ n) then
+      validationSpanCounted n cut (forms [clause]) exterior
+    else (false, 0)
+  | .join a b cut =>
+    let fa := forms a.formula
+    let fb := forms b.formula
+    let shared := validationSpanCounted n cut (fa ++ fb) exterior
+    if shared.1 then
+      let left := a.validateAlgebraCounted n (fb ++ exterior)
+      if left.1 then
+        let right := b.validateAlgebraCounted n (fa ++ exterior)
+        (right.1, shared.2 + left.2 + right.2)
+      else (false, shared.2 + left.2)
+    else (false, shared.2)
+
+theorem QuotientTree.validateAlgebraCounted_result (t : QuotientTree) (n : Nat) (exterior : List Word) :
+    (t.validateAlgebraCounted n exterior).1 = t.validate n exterior := by
+  induction t generalizing exterior with
+  | leaf clause cut =>
+    simp only [validateAlgebraCounted, validate]
+    cases decide (clause.length ≤ 3) && clause.all (fun l => l.1 < 2^n) <;>
+      simp [validationSpanCounted_result]
+  | join a b cut ia ib =>
+    simp only [validateAlgebraCounted, validate, validationSpanCounted_result, ia, ib]
+    cases spanEqual cut (intersection (forms a.formula ++ forms b.formula) exterior) <;>
+      cases a.validate n (forms b.formula ++ exterior) <;> rfl
+
+private theorem forms_length_mass (f : Formula) : (forms f).length ≤ Accounting.mass f := by
+  have h (rows : Formula) : (rows.flatMap fun row => row.map Prod.fst).length ≤ Accounting.mass rows := by
+    induction rows with
+    | nil => simp [Accounting.mass]
+    | cons row rest ih =>
+      simp only [List.flatMap_cons, List.length_append, List.length_map, Accounting.mass]
+      omega
+  exact Nat.le_trans (eraseDups_length_le _) (Nat.le_trans (List.length_filter_le ..) (h f))
+
+private theorem validationMass_append (a b : Formula) :
+    Accounting.mass (a ++ b) = Accounting.mass a + Accounting.mass b := by
+  induction a with
+  | nil => simp [Accounting.mass]
+  | cons x xs ih => simp [Accounting.mass, ih, Nat.add_assoc]
+
+theorem QuotientTree.validateAlgebraCounted_cost (t : QuotientTree) (n cap size : Nat)
+    (exterior : List Word) (ht : t.within cap) (hc : cap ≤ size)
+    (hf : Accounting.mass t.formula + exterior.length ≤ size) :
+    (t.validateAlgebraCounted n exterior).2 ≤ t.nodes * quotientValidationNodeLimit n size := by
+  induction t generalizing exterior with
+  | leaf clause cut =>
+    have hforms := forms_length_mass [clause]
+    have hcheck := validationSpanCounted_le n cut (forms [clause]) exterior size
+      (Nat.le_trans ht hc) (by change Accounting.mass [clause] + exterior.length ≤ size at hf; omega)
+    simp only [validateAlgebraCounted, nodes, Nat.one_mul]
+    split <;> omega
+  | join a b cut ia ib =>
+    have ha := forms_length_mass a.formula
+    have hb := forms_length_mass b.formula
+    simp only [formula, validationMass_append] at hf
+    have hs := validationSpanCounted_le n cut (forms a.formula ++ forms b.formula) exterior size
+      (Nat.le_trans ht.1 hc) (by rw [List.length_append]; omega)
+    have hl := ia (forms b.formula ++ exterior) ht.2.1 (by rw [List.length_append]; omega)
+    have hr := ib (forms a.formula ++ exterior) ht.2.2 (by rw [List.length_append]; omega)
+    simp only [validateAlgebraCounted, nodes, Nat.add_mul, Nat.one_mul]
+    split
+    · split <;> omega
+    · omega
+
+
+
+theorem quotientValidationNodeLimit_width_mono {a b : Nat} (h : a ≤ b) (size : Nat) :
+    quotientValidationNodeLimit a size ≤ quotientValidationNodeLimit b size := by
+  have hel : eliminationCharge a a ≤ eliminationCharge b b := by
+    unfold eliminationCharge
+    exact Nat.pow_le_pow_left (by omega) 2
+  have hr : 1 + a + a ≤ 1 + b + b := by omega
+  have hz : a + 1 ≤ b + 1 := by omega
+  have hin : inclusionLimit a size ≤ inclusionLimit b size := by
+    unfold inclusionLimit
+    exact Nat.add_le_add (Nat.mul_le_mul_left _ (Nat.mul_le_mul_right _ hel))
+      (Nat.mul_le_mul_left _ (Nat.add_le_add (Nat.mul_le_mul_left _ hr) hz))
+  unfold quotientValidationNodeLimit
+  exact Nat.add_le_add (Nat.add_le_add_right (Nat.add_le_add_right
+    (Nat.mul_le_mul_left _ (Nat.mul_le_mul_right _ hel)) _) _) (Nat.mul_le_mul_left _ hin)
+
+private def taggedFoldCounted (width tagBits : Nat) (basis : Basis) :
+    List (Word × Nat) → Basis × Nat
+  | [] => (basis, 0)
+  | (w, i) :: rest =>
+    let next := insertCounted width tagBits basis ⟨w, coordinate i⟩
+    let tail := taggedFoldCounted width tagBits next.1.1 rest
+    (tail.1, next.2 + eliminationCharge width tagBits + tail.2)
+
+private theorem taggedFoldCounted_result (width tagBits : Nat) (b : Basis) (ws : List (Word × Nat)) :
+    (taggedFoldCounted width tagBits b ws).1 =
+      ws.foldl (fun basis (w, i) => (insert basis ⟨w, coordinate i⟩).1) b := by
+  induction ws generalizing b with
+  | nil => rfl
+  | cons head rest ih =>
+    rcases head with ⟨w, i⟩
+    simp only [taggedFoldCounted, insertCounted_result, List.foldl_cons, ih]
+
+private theorem taggedFoldCounted_length (width tagBits : Nat) (b : Basis) (ws : List (Word × Nat)) :
+    (taggedFoldCounted width tagBits b ws).1.length ≤ b.length + ws.length := by
+  induction ws generalizing b with
+  | nil => simp [taggedFoldCounted]
+  | cons head rest ih =>
+    rcases head with ⟨w, i⟩
+    have hn := insert_length b ⟨w, coordinate i⟩
+    have hh := ih (insert b ⟨w, coordinate i⟩).1
+    simp only [taggedFoldCounted, insertCounted_result, List.length_cons]
+    omega
+
+private theorem taggedFoldCounted_le (width tagBits : Nat) (b : Basis) (ws : List (Word × Nat))
+    (size : Nat) (hs : b.length + ws.length ≤ size) :
+    (taggedFoldCounted width tagBits b ws).2 ≤
+      ws.length * (eliminationCharge width tagBits * (2 * size + 4)) := by
+  induction ws generalizing b with
+  | nil => simp [taggedFoldCounted]
+  | cons head rest ih =>
+    rcases head with ⟨w, i⟩
+    let next := (insert b ⟨w, coordinate i⟩).1
+    have hn : next.length ≤ b.length + 1 := insert_length _ _
+    let unit := eliminationCharge width tagBits
+    have hstep : (insertCounted width tagBits b ⟨w, coordinate i⟩).2 + unit ≤
+        unit * (2 * size + 4) := by
+      have hi := insertCounted_cost width tagBits b ⟨w, coordinate i⟩
+      change (insertCounted width tagBits b ⟨w, coordinate i⟩).2 ≤
+        unit * (2 * b.length + 3) at hi
+      calc
+        _ ≤ unit * (2 * b.length + 3) + unit := Nat.add_le_add_right hi _
+        _ = unit * (2 * b.length + 3 + 1) := by simp only [Nat.mul_add, Nat.mul_one]
+        _ ≤ _ := Nat.mul_le_mul_left _ (by simp only [List.length_cons] at hs; omega)
+    have ht := ih next (by simp only [List.length_cons] at hs; omega)
+    simp only [taggedFoldCounted, insertCounted_result, List.length_cons, Nat.add_mul, Nat.one_mul]
+    change (insertCounted width tagBits b ⟨w, coordinate i⟩).2 + unit +
+      (taggedFoldCounted width tagBits next rest).2 ≤ _
+    dsimp only [unit] at hstep ⊢
+    omega
+
+private def coordinatesCounted (width tagBits : Nat) (basis : Basis) :
+    List Word → Except String (List Word) × Nat
+  | [] => (.ok [], 0)
+  | w :: rest =>
+    let row := reduceMetered width tagBits basis ⟨w, 0⟩
+    let charge := row.2 + (width + tagBits + 2)
+    if row.1.vector == 0 then
+      let next := coordinatesCounted width tagBits basis rest
+      (next.1.map (row.1.tag :: ·), charge + next.2)
+    else (.error "Form outside the computed span", charge)
+
+private theorem coordinatesCounted_result (width tagBits : Nat) (basis : Basis) (ws : List Word) :
+    (coordinatesCounted width tagBits basis ws).1 = ws.mapM (coordinates basis) := by
+  induction ws with
+  | nil => rfl
+  | cons w rest ih =>
+    by_cases h : (reduce basis ⟨w, 0⟩).vector = 0
+    · simp [coordinatesCounted, reduceMetered_result, coordinates, h, ih, bind, Except.bind]
+      cases rest.mapM (coordinates basis) <;> rfl
+    · simp [coordinatesCounted, reduceMetered_result, coordinates, h, bind, Except.bind]
+
+private theorem coordinatesCounted_le (width tagBits : Nat) (basis : Basis) (ws : List Word) :
+    (coordinatesCounted width tagBits basis ws).2 ≤
+      ws.length * (basis.length * (1 + width + tagBits) + (width + tagBits + 2)) := by
+  induction ws with
+  | nil => simp [coordinatesCounted]
+  | cons w rest ih =>
+    have h := reduceMetered_cost width tagBits basis ⟨w, 0⟩
+    simp only [coordinatesCounted, List.length_cons, Nat.add_mul, Nat.one_mul]
+    split <;> omega
+
+/-- Build the tagged basis and extract the coordinates using the solver's
+lookup order, retaining the charge even on an unsuccessful lookup. -/
+def taggedCoordinatesCounted (width : Nat) (base targets : List Word) :
+    Except String (List Word) × Nat :=
+  let tagBits := base.length
+  let basis := taggedFoldCounted width tagBits [] base.zipIdx
+  let lookups := coordinatesCounted width tagBits basis.1 targets
+  (lookups.1, tagBits + basis.2 + lookups.2)
+
+theorem taggedCoordinatesCounted_result (width : Nat) (base targets : List Word) :
+    (taggedCoordinatesCounted width base targets).1 = targets.mapM (coordinates (taggedBasis base)) := by
+  simp [taggedCoordinatesCounted, coordinatesCounted_result, taggedFoldCounted_result, taggedBasis]
+
+def quotientCoordinatesLimit (width size : Nat) : Nat :=
+  size + size * (eliminationCharge width size * (2 * size + 4)) +
+    size * (size * (1 + width + size) + (width + size + 2))
+
+theorem taggedCoordinatesCounted_cost (width size : Nat) (base targets : List Word)
+    (hb : base.length ≤ size) (ht : targets.length ≤ size) :
+    (taggedCoordinatesCounted width base targets).2 ≤ quotientCoordinatesLimit width size := by
+  let basis := taggedFoldCounted width base.length [] base.zipIdx
+  have hlen : basis.1.length ≤ size :=
+    Nat.le_trans (by simpa [basis] using taggedFoldCounted_length width base.length [] base.zipIdx) hb
+  have hpow : eliminationCharge width base.length ≤ eliminationCharge width size :=
+    Nat.pow_le_pow_left (by omega) 2
+  have hbase : basis.2 ≤ size * (eliminationCharge width size * (2 * size + 4)) := by
+    apply Nat.le_trans (taggedFoldCounted_le width base.length [] base.zipIdx size (by simpa using hb))
+    exact Nat.mul_le_mul (by simpa using hb) (Nat.mul_le_mul_right _ hpow)
+  have hget : (coordinatesCounted width base.length basis.1 targets).2 ≤
+      size * (size * (1 + width + size) + (width + size + 2)) := by
+    apply Nat.le_trans (coordinatesCounted_le _ _ _ _)
+    exact Nat.mul_le_mul ht (Nat.add_le_add (Nat.mul_le_mul hlen (by omega)) (by omega))
+  unfold quotientCoordinatesLimit
+  exact Nat.add_le_add (Nat.add_le_add hb hbase) hget
+
+
+
+def intersectionLimit (width size : Nat) : Nat :=
+  size * (eliminationCharge width width * (4 * size + 7)) + size + 1
+
+private theorem intersectionCounted_le_size (width size : Nat) (a b : List Word)
+    (h : a.length + b.length ≤ size) :
+    (intersectionCounted width a b).2 ≤ intersectionLimit width size := by
+  apply Nat.le_trans (intersectionCounted_cost _ _ _)
+  unfold intersectionLimit
+  apply Nat.add_le_add_right
+  apply Nat.add_le_add _ h
+  exact Nat.mul_le_mul h (Nat.mul_le_mul_left _ (by omega))
+
+/-- Reserve the intersection and three coordinate maps required before
+a quotient join can pack or compare a row. The cost reserves each map
+even when an earlier lookup fails. -/
+def joinCoordinateSetupCost (n : Nat) (a b cut : List Word) : Nat :=
+  let common := intersectionCounted n a b
+  common.2 + (taggedCoordinatesCounted n a common.1).2 +
+    (taggedCoordinatesCounted n b common.1).2 +
+    (taggedCoordinatesCounted n (a ++ b) cut).2
+
+def quotientSetupNodeLimit (width size : Nat) : Nat :=
+  intersectionLimit width size + 3 * quotientCoordinatesLimit width size
+
+private theorem joinCoordinateSetupCost_le (n size : Nat) (a b cut : List Word)
+    (h : a.length + b.length ≤ size) (hc : cut.length ≤ size) :
+    joinCoordinateSetupCost n a b cut ≤ quotientSetupNodeLimit n size := by
+  have hi := intersectionCounted_le_size n size a b h
+  have hs : (intersectionCounted n a b).1.length ≤ size := by
+    rw [intersectionCounted_result]
+    exact Nat.le_trans (intersection_length_le_left a b) (by omega)
+  have ha := taggedCoordinatesCounted_cost n size a (intersectionCounted n a b).1 (by omega) hs
+  have hb := taggedCoordinatesCounted_cost n size b (intersectionCounted n a b).1 (by omega) hs
+  have hout := taggedCoordinatesCounted_cost n size (a ++ b) cut (by simpa using h) hc
+  unfold joinCoordinateSetupCost quotientSetupNodeLimit
+  dsimp only
+  omega
+
+/-- Reserve coordinate setup work at every quotient tree node. The leaf
+width check runs before it attempts to build a tagged basis. -/
+def QuotientTree.coordinateSetupCost (n : Nat) : QuotientTree → Nat
+  | .leaf clause cut =>
+    if clause.length ≤ 3 then (taggedCoordinatesCounted n (clause.map Prod.fst) cut).2 else 0
+  | .join a b cut =>
+    a.coordinateSetupCost n + b.coordinateSetupCost n + joinCoordinateSetupCost n a.cut b.cut cut
+
+theorem QuotientTree.coordinateSetupCost_le (t : QuotientTree) (n cap : Nat) (ht : t.within cap) :
+    t.coordinateSetupCost n ≤ t.nodes * quotientSetupNodeLimit n (2 * cap + 3) := by
+  induction t with
+  | leaf clause cut =>
+    simp only [coordinateSetupCost, nodes, Nat.one_mul]
+    split
+    · rename_i hclause
+      have hlen : (clause.map Prod.fst).length ≤ 2 * cap + 3 := by
+        rw [List.length_map]
+        omega
+      have hcut : cut.length ≤ 2 * cap + 3 := by
+        change cut.length ≤ cap at ht
+        omega
+      have hl := taggedCoordinatesCounted_cost n (2 * cap + 3) (clause.map Prod.fst) cut hlen hcut
+      unfold quotientSetupNodeLimit
+      omega
+    · exact Nat.zero_le _
+  | join a b cut ia ib =>
+    have ha := a.cut_le cap ht.2.1
+    have hb := b.cut_le cap ht.2.2
+    have hc := ht.1
+    have hj := joinCoordinateSetupCost_le n (2 * cap + 3) a.cut b.cut cut (by omega) (by omega)
+    have hl := ia ht.2.1
+    have hr := ib ht.2.2
+    simp only [coordinateSetupCost, nodes, Nat.add_mul, Nat.one_mul]
+    omega
+
+
+
+private theorem quotientSetupNodeLimit_mono {a b x y : Nat} (hw : a ≤ b) (hs : x ≤ y) :
+    quotientSetupNodeLimit a x ≤ quotientSetupNodeLimit b y := by
+  have he : eliminationCharge a x ≤ eliminationCharge b y :=
+    Nat.pow_le_pow_left (by omega) 2
+  have hi : eliminationCharge a a ≤ eliminationCharge b b :=
+    Nat.pow_le_pow_left (by omega) 2
+  have hpart : quotientCoordinatesLimit a x ≤ quotientCoordinatesLimit b y := by
+    unfold quotientCoordinatesLimit
+    apply Nat.add_le_add (Nat.add_le_add hs (Nat.mul_le_mul hs (Nat.mul_le_mul he (by omega))))
+    exact Nat.mul_le_mul hs (Nat.add_le_add (Nat.mul_le_mul hs (by omega)) (by omega))
+  unfold quotientSetupNodeLimit intersectionLimit
+  exact Nat.add_le_add (Nat.add_le_add_right
+    (Nat.add_le_add (Nat.mul_le_mul hs (Nat.mul_le_mul hi (by omega))) hs) _)
+    (Nat.mul_le_mul_left _ hpart)
+
+def quotientPreparationNodeLimit (width size : Nat) : Nat :=
+  quotientValidationNodeLimit width size + quotientSetupNodeLimit width (2 * size + 3)
+
+
+/-- Reserve algebraic validation and coordinate setup work for all quotient certificates in a
+plan. This upper bound also reserves work for branches skipped by the evaluator. -/
+def Plan.quotientPreparationCost (n : Nat) : Plan → Nat
+  | .constant _ | .binary _ => 0
+  | .quotient _ _ tree => (tree.validateAlgebraCounted n []).2 + tree.coordinateSetupCost n
+  | .product a b .. | .guard a b .. => a.quotientPreparationCost n + b.quotientPreparationCost n
+
+theorem Plan.quotientPreparationCost_le (p : Plan) (n width cap size : Nat)
+    (hn : n ≤ width) (hc : cap ≤ size) (hcap : p.quotientBounded cap)
+    (hpaid : p.accounting.paid = true) (hbudget : p.accounting.credit ≤ size) :
+    p.quotientPreparationCost n ≤ p.accounting.credit * (2 * quotientPreparationNodeLimit width size) := by
+  induction p with
+  | constant => simp [quotientPreparationCost]
+  | binary => simp [quotientPreparationCost]
+  | quotient _ f t =>
+    obtain ⟨ht, hf⟩ := hcap
+    have hm : Accounting.mass f ≤ Accounting.budget f := Nat.le_max_right _ _
+    have hms : Accounting.mass t.formula + ([] : List Word).length ≤ size := by
+      rw [hf, List.length_nil, Nat.add_zero]
+      exact Nat.le_trans hm hbudget
+    have hrows (f : Formula) : f.length ≤ Accounting.mass f := by
+      induction f with
+      | nil => simp [Accounting.mass]
+      | cons row rest ih => simp only [List.length_cons, Accounting.mass]; omega
+    have hnodes := t.nodes_eq
+    rw [hf] at hnodes
+    have hd : t.nodes ≤ 2 * Accounting.budget f := by have := hrows f; omega
+    have hval := t.validateAlgebraCounted_cost n cap size [] ht hc hms
+    have hsetup := t.coordinateSetupCost_le n cap ht
+    have hlocal : (t.validateAlgebraCounted n []).2 + t.coordinateSetupCost n ≤
+        t.nodes * quotientPreparationNodeLimit width size := by
+      unfold quotientPreparationNodeLimit
+      rw [Nat.mul_add]
+      exact Nat.add_le_add
+        (Nat.le_trans hval (Nat.mul_le_mul_left _ (quotientValidationNodeLimit_width_mono hn size)))
+        (Nat.le_trans hsetup (Nat.mul_le_mul_left _ (quotientSetupNodeLimit_mono hn (by omega))))
+    change (t.validateAlgebraCounted n []).2 + t.coordinateSetupCost n ≤
+      Accounting.budget f * (2 * quotientPreparationNodeLimit width size)
+    rw [← Nat.mul_assoc, Nat.mul_comm (Accounting.budget f) 2]
+    exact Nat.le_trans hlocal (Nat.mul_le_mul_right _ hd)
+  | product a b credit fa fb ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hpaid
+    have hsum := Nat.add_le_add (ia hcap.1 hpaid.1.1 (by
+        change credit ≤ size at hbudget; omega))
+      (ib hcap.2 hpaid.1.2 (by change credit ≤ size at hbudget; omega))
+    rw [← Nat.add_mul] at hsum
+    exact Nat.le_trans hsum (Nat.mul_le_mul_right _ hpaid.2)
+  | guard a b credit word ia ib =>
+    simp only [Plan.accounting, Accounting.Plan.paid, Bool.and_eq_true, decide_eq_true_eq] at hpaid
+    have hsum := Nat.add_le_add (ia hcap.1 hpaid.1.1 (by
+        change credit ≤ size at hbudget; omega))
+      (ib hcap.2 hpaid.1.2 (by change credit ≤ size at hbudget; omega))
+    rw [← Nat.add_mul] at hsum
+    exact Nat.le_trans hsum (Nat.mul_le_mul_right _ hpaid.2)
+
+
+private theorem validationMass_take_le (f : Formula) (k : Nat) :
+    Accounting.mass (f.take k) ≤ Accounting.mass f := by
+  have h := validationMass_append (f.take k) (f.drop k)
+  rw [List.take_append_drop] at h
+  omega
+
+private theorem validationMass_drop_le (f : Formula) (k : Nat) :
+    Accounting.mass (f.drop k) ≤ Accounting.mass f := by
+  have h := validationMass_append (f.take k) (f.drop k)
+  rw [List.take_append_drop] at h
+  omega
+
+/-- Meter the intersection for a cut queried by the quotient planner. -/
+def groupBoundaryCounted (width : Nat) (f : Formula) (start count : Nat) : List Word × Nat :=
+  intersectionCounted width (forms ((f.drop start).take count))
+    (forms (f.take start ++ f.drop (start + count)))
+
+theorem groupBoundaryCounted_result (width : Nat) (f : Formula) (start count : Nat) :
+    (groupBoundaryCounted width f start count).1 = groupBoundary f start count := by
+  simp [groupBoundaryCounted, intersectionCounted_result, groupBoundary, boundary]
+
+theorem groupBoundaryCounted_le (width : Nat) (f : Formula) (start count : Nat) :
+    (groupBoundaryCounted width f start count).2 ≤ intersectionLimit width (3 * Accounting.mass f) := by
+  have hi := Nat.le_trans (forms_length_mass ((f.drop start).take count))
+    (Nat.le_trans (validationMass_take_le (f.drop start) count) (validationMass_drop_le f start))
+  have ho := forms_length_mass (f.take start ++ f.drop (start + count))
+  rw [validationMass_append] at ho
+  have ht := validationMass_take_le f start
+  have hd := validationMass_drop_le f (start + count)
+  exact intersectionCounted_le_size _ _ _ _ (by omega)
+
+def quotientPlanningUnitLimit (width budget : Nat) : Nat :=
+  2 * budget * intersectionLimit width (3 * budget)
+
+/-- Reserve one intersection charge for each attempted cut in the actual
+quotient planner. Formula slicing and construction of the form lists
+are separate work. -/
+def planQuotientIntersectionsCounted (width : Nat) (f : Formula) (cap : Nat) :
+    Option QuotientTree × Nat :=
+  let planned := planQuotientCutCounted f cap
+  (planned.1, planned.2 * intersectionLimit width (3 * Accounting.mass f))
+
+theorem planQuotientIntersectionsCounted_result (width : Nat) (f : Formula) (cap : Nat) :
+    (planQuotientIntersectionsCounted width f cap).1 = planQuotient f cap :=
+  planQuotientCutCounted_result f cap
+
+private theorem intersectionLimit_mono {width1 width2 size1 size2 : Nat}
+    (hw : width1 ≤ width2) (hs : size1 ≤ size2) :
+    intersectionLimit width1 size1 ≤ intersectionLimit width2 size2 := by
+  have hel : eliminationCharge width1 width1 ≤ eliminationCharge width2 width2 :=
+    Nat.pow_le_pow_left (by omega) 2
+  unfold intersectionLimit
+  exact Nat.add_le_add_right (Nat.add_le_add
+    (Nat.mul_le_mul hs (Nat.mul_le_mul hel (by omega))) hs) _
+
+theorem planQuotientIntersectionsCounted_le (width : Nat) (f : Formula) (cap : Nat)
+    (budget : Nat) (hb : Accounting.mass f ≤ budget) :
+    (planQuotientIntersectionsCounted width f cap).2 ≤ quotientPlanningUnitLimit width budget := by
+  have hrows (rows : Formula) : rows.length ≤ Accounting.mass rows := by
+    induction rows with
+    | nil => simp [Accounting.mass]
+    | cons row rest ih => simp only [Accounting.mass, List.length_cons]; omega
+  exact Nat.mul_le_mul
+    (Nat.le_trans (planQuotientCutCounted_le f cap) (Nat.mul_le_mul_left _ (Nat.le_trans (hrows f) hb)))
+    (intersectionLimit_mono (Nat.le_refl _) (Nat.mul_le_mul_left _ hb))
+
+
+
+/-- Cover the cut intersections at each visited planner state by reserving
+the work of its quotient planner, even when that state takes another branch. -/
+def plannerIntersectionWork (width cap : Nat) (rows : Formula) : Nat :=
+  planningWork width cap (fun f => (planQuotientIntersectionsCounted width f cap).2) rows
+
+theorem plannerIntersectionWork_le (width widthLimit cap : Nat) (rows : Formula)
+    (budget : Nat) (hw : width ≤ widthLimit) (hb : Accounting.budget rows ≤ budget) :
+    plannerIntersectionWork width cap rows ≤
+      2 * budget * quotientPlanningUnitLimit widthLimit budget := by
+  apply planningWork_le _ _ _ _ _ _ hb
+  intro f hf
+  have hm := Nat.le_trans (Nat.le_max_right _ _ : Accounting.mass f ≤ Accounting.budget f) hf
+  apply Nat.le_trans (planQuotientIntersectionsCounted_le width f cap budget hm)
+  exact Nat.mul_le_mul_left _ (intersectionLimit_mono hw (Nat.le_refl _))
+
 
 end GuardedPooling.Affine

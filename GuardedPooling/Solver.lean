@@ -1084,4 +1084,64 @@ theorem solvePreprocessed_residual (cap n : Nat) (rows : Formula) :
   | ok opt => cases opt <;> simp [h, Except.bind, bind, pure, Except.pure]
 
 
+
+private def buildPlanWork (n cap : Nat) (charge : Formula → Nat) : Nat → Formula → Nat
+  | 0, _ => 0
+  | fuel + 1, f =>
+    charge f + match planningStep n cap f with
+    | .done _ => 0
+    | .split a b _ =>
+      if Accounting.budget a + Accounting.budget b > Accounting.budget f then 0
+      else
+        let left := buildPlanWork n cap charge fuel a
+        match (buildPlanMetered n cap fuel a).1 with
+        | .error _ => left
+        | .ok _ => left + buildPlanWork n cap charge fuel b
+
+private theorem buildPlanWork_le (n cap : Nat) (charge : Formula → Nat) (fuel : Nat)
+    (f : Formula) (budget unit : Nat) (hb : Accounting.budget f ≤ budget)
+    (hc : ∀ rows, Accounting.budget rows ≤ budget → charge rows ≤ unit) :
+    buildPlanWork n cap charge fuel f ≤ (buildPlanMetered n cap fuel f).2 * unit := by
+  induction fuel generalizing f with
+  | zero => simp [buildPlanWork]
+  | succ fuel ih =>
+    have hf := hc f hb
+    simp only [buildPlanWork, buildPlanMetered]
+    cases planningStep n cap f with
+    | done result => simp [hf]
+    | split a b join =>
+      dsimp only
+      by_cases h : Accounting.budget a + Accounting.budget b > Accounting.budget f
+      · simp [h, hf]
+      · rw [if_neg h, if_neg h]
+        have ha := ih a (by omega)
+        have hb' := ih b (by omega)
+        cases hl : buildPlanMetered n cap fuel a with
+        | mk outcome leftVisits =>
+          cases outcome with
+          | error msg =>
+            simp only [hl, Nat.add_mul, Nat.one_mul] at ha ⊢
+            omega
+          | ok left =>
+            cases hr : buildPlanMetered n cap fuel b with
+            | mk outcome rightVisits =>
+              simp only [hl, hr, Nat.add_mul, Nat.one_mul] at ha hb' ⊢
+              omega
+
+/-- Reserve a local charge at each planner state actually visited. The
+local charge may conservatively reserve work for operations skipped by
+the state's decision, and rejected children are unvisited. -/
+def planningWork (n cap : Nat) (charge : Formula → Nat) (rows : Formula) : Nat :=
+  buildPlanWork n cap charge (Accounting.budget rows) rows
+
+theorem planningWork_le (n cap : Nat) (charge : Formula → Nat) (rows : Formula) (budget unit : Nat)
+    (hb : Accounting.budget rows ≤ budget)
+    (hc : ∀ f, Accounting.budget f ≤ budget → charge f ≤ unit) :
+    planningWork n cap charge rows ≤ 2 * budget * unit := by
+  have hv := planningVisits_bound n cap rows
+  have hmax : planningVisits n cap rows ≤ 2 * budget := by omega
+  exact Nat.le_trans (buildPlanWork_le n cap charge _ rows budget unit hb hc)
+    (Nat.mul_le_mul_right _ hmax)
+
+
 end GuardedPooling.Affine

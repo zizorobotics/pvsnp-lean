@@ -49,7 +49,7 @@ private structure Group where
   count : Nat
   tree : QuotientTree
 
-private def groupBoundary (f : Formula) (start count : Nat) : List Word :=
+def groupBoundary (f : Formula) (start count : Nat) : List Word :=
   boundary (f.take start ++ f.drop (start + count)) (forms ((f.drop start).take count))
 
 private def pairGroups (f : Formula) (cap : Nat) : List Group → Option (List Group)
@@ -887,7 +887,7 @@ theorem QuotientTree.Valid.evaluate_exact {n : Nat} {t : QuotientTree}
     rw [he]
     rfl
 
-private def spanIncludes (a b : List Word) : Bool :=
+def spanIncludes (a b : List Word) : Bool :=
   let basis := spanBasis b
   a.all fun v => (reduce basis ⟨v, 0⟩).vector == 0
 
@@ -907,7 +907,7 @@ private theorem spanIncludes_exact (a b : List Word) :
       ((spanBasis_exact b v).mpr (h _ (.generator hv)))
     simp [hz]
 
-private def spanEqual (a b : List Word) : Bool := spanIncludes a b && spanIncludes b a
+def spanEqual (a b : List Word) : Bool := spanIncludes a b && spanIncludes b a
 
 private theorem spanEqual_exact (a b : List Word) :
     spanEqual a b = true ↔ ∀ w, InSpan a w ↔ InSpan b w := by
@@ -1130,5 +1130,181 @@ theorem evaluateQuotientCounted_le (t : QuotientTree) :
             have hq := Nat.mul_le_mul_left (2 ^ cut.length) hp
             simp only [evaluateQuotientCounted, ha, hb, QuotientTree.scanLimit]
             omega
+
+
+private def quotientLeavesCounted (f : Formula) (cap : Nat) :
+    List (List Form × Nat) → Option (List Group) × Nat
+  | [] => (some [], 0)
+  | (row, i) :: rest =>
+    let cut := groupBoundary f i 1
+    if cut.length > cap then (none, 1)
+    else
+      let tail := quotientLeavesCounted f cap rest
+      (tail.1.map (⟨i, 1, .leaf row cut⟩ :: ·), tail.2 + 1)
+
+private theorem quotientLeavesCounted_result (f : Formula) (cap : Nat) (xs : List (List Form × Nat)) :
+    (quotientLeavesCounted f cap xs).1 = xs.mapM (fun (row, i) =>
+      let cut := groupBoundary f i 1
+      if cut.length > cap then none else some (⟨i, 1, .leaf row cut⟩ : Group)) := by
+  induction xs with
+  | nil => rfl
+  | cons head rest ih =>
+    rcases head with ⟨row, i⟩
+    by_cases h : (groupBoundary f i 1).length > cap
+    · simp [quotientLeavesCounted, h, bind, Option.bind]
+    · simp [quotientLeavesCounted, h, ih, bind, Option.bind]
+      cases rest.mapM (fun (row, i) =>
+        let cut := groupBoundary f i 1
+        if cut.length > cap then none else some (⟨i, 1, .leaf row cut⟩ : Group)) <;> rfl
+
+private theorem quotientLeavesCounted_le (f : Formula) (cap : Nat) (xs : List (List Form × Nat)) :
+    (quotientLeavesCounted f cap xs).2 ≤ xs.length ∧
+      ∀ out, (quotientLeavesCounted f cap xs).1 = some out → out.length = xs.length := by
+  induction xs with
+  | nil => simp [quotientLeavesCounted]
+  | cons head rest ih =>
+    rcases head with ⟨row, i⟩
+    by_cases h : (groupBoundary f i 1).length > cap
+    · simp [quotientLeavesCounted, h]
+    · simp only [quotientLeavesCounted, h, if_false, List.length_cons]
+      refine ⟨by have := ih.1; omega, ?_⟩
+      intro out hout
+      cases he : (quotientLeavesCounted f cap rest).1 with
+      | none => simp [he] at hout
+      | some tail =>
+        simp only [he, Option.map_some, Option.some.injEq] at hout
+        rw [← hout, List.length_cons, ih.2 tail he]
+
+private def pairGroupsCounted (f : Formula) (cap : Nat) : List Group → Option (List Group) × Nat
+  | a :: b :: rest =>
+    let cut := groupBoundary f a.start (a.count + b.count)
+    if cut.length > cap then (none, 1)
+    else
+      let tail := pairGroupsCounted f cap rest
+      (tail.1.map (⟨a.start, a.count + b.count, .join a.tree b.tree cut⟩ :: ·), tail.2 + 1)
+  | rest => (some rest, 0)
+
+
+private theorem pairGroupsCounted_result (f : Formula) (cap : Nat) (xs : List Group) :
+    (pairGroupsCounted f cap xs).1 = pairGroups f cap xs := by
+  induction xs using pairGroupsCounted.induct f cap with
+  | case1 a b rest cut hc =>
+    have h : (groupBoundary f a.start (a.count + b.count)).length > cap := hc
+    simp [pairGroupsCounted, pairGroups, h]
+  | case2 a b rest cut hc ih =>
+    have h : ¬ (groupBoundary f a.start (a.count + b.count)).length > cap := hc
+    simp only [pairGroupsCounted, pairGroups, h, if_false, ih, bind, Option.bind]
+    cases pairGroups f cap rest <;> rfl
+  | case3 rest hr =>
+    rcases rest with _ | ⟨a, _ | ⟨b, rest⟩⟩
+    · rfl
+    · rfl
+    · exact (hr a b rest rfl).elim
+
+private theorem pairGroupsCounted_le (f : Formula) (cap : Nat) (xs : List Group) :
+    (pairGroupsCounted f cap xs).2 ≤ xs.length ∧
+      ∀ out, (pairGroupsCounted f cap xs).1 = some out →
+        out.length + (pairGroupsCounted f cap xs).2 = xs.length := by
+  induction xs using pairGroupsCounted.induct f cap with
+  | case1 a b rest cut hc =>
+    have h : (groupBoundary f a.start (a.count + b.count)).length > cap := hc
+    simp [pairGroupsCounted, h]
+  | case2 a b rest cut hc ih =>
+    have h : ¬ (groupBoundary f a.start (a.count + b.count)).length > cap := hc
+    simp only [pairGroupsCounted, h, if_false, List.length_cons]
+    refine ⟨by have := ih.1; omega, ?_⟩
+    intro out hout
+    cases he : (pairGroupsCounted f cap rest).1 with
+    | none => simp [he] at hout
+    | some tail =>
+      simp only [he, Option.map_some, Option.some.injEq] at hout
+      rw [← hout, List.length_cons]
+      have := ih.2 tail he
+      omega
+  | case3 rest hr =>
+    rcases rest with _ | ⟨a, _ | ⟨b, rest⟩⟩
+    · simp [pairGroupsCounted]
+    · simp [pairGroupsCounted]
+    · exact (hr a b rest rfl).elim
+
+
+private def balanceCounted (f : Formula) (cap : Nat) : Nat → List Group → Option QuotientTree × Nat
+  | _, [group] => (some group.tree, 0)
+  | 0, _ => (none, 0)
+  | fuel + 1, groups =>
+    let paired := pairGroupsCounted f cap groups
+    match paired.1 with
+    | none => (none, paired.2)
+    | some next =>
+      let tail := balanceCounted f cap fuel next
+      (tail.1, paired.2 + tail.2)
+
+private theorem balanceCounted_result (f : Formula) (cap fuel : Nat) (xs : List Group) :
+    (balanceCounted f cap fuel xs).1 = balance f cap fuel xs := by
+  induction fuel generalizing xs with
+  | zero => rcases xs with _ | ⟨a, _ | ⟨b, rest⟩⟩ <;> rfl
+  | succ fuel ih =>
+    rcases xs with _ | ⟨a, _ | ⟨b, rest⟩⟩
+    · simp only [balanceCounted, balance, pairGroupsCounted, pairGroups]
+      exact ih []
+    · rfl
+    · simp only [balanceCounted, balance]
+      rw [← pairGroupsCounted_result]
+      cases (pairGroupsCounted f cap (a :: b :: rest)).1 <;> simp [ih]
+
+private theorem balanceCounted_le (f : Formula) (cap fuel : Nat) (xs : List Group) :
+    (balanceCounted f cap fuel xs).2 ≤ xs.length := by
+  induction fuel generalizing xs with
+  | zero => rcases xs with _ | ⟨a, _ | ⟨b, rest⟩⟩ <;> simp [balanceCounted]
+  | succ fuel ih =>
+    rcases xs with _ | ⟨a, _ | ⟨b, rest⟩⟩
+    · simp only [balanceCounted, pairGroupsCounted, Nat.zero_add]
+      exact ih []
+    · simp [balanceCounted]
+    · simp only [balanceCounted]
+      have hpair := pairGroupsCounted_le f cap (a :: b :: rest)
+      cases h : (pairGroupsCounted f cap (a :: b :: rest)).1 with
+      | none => exact hpair.1
+      | some next =>
+        have hh := hpair.2 next h
+        have ht := ih next
+        dsimp only
+        omega
+
+/-- Count each attempted quotient boundary reconstruction, including the
+cut that first exceeds the cap and causes a rejection. -/
+def planQuotientCutCounted (f : Formula) (cap : Nat) : Option QuotientTree × Nat :=
+  let leaves := quotientLeavesCounted f cap f.zipIdx
+  match leaves.1 with
+  | none => (none, leaves.2)
+  | some groups =>
+    let tree := balanceCounted f cap groups.length groups
+    (tree.1.bind (fun t => if t.check cap then some t else none), leaves.2 + tree.2)
+
+theorem planQuotientCutCounted_result (f : Formula) (cap : Nat) :
+    (planQuotientCutCounted f cap).1 = planQuotient f cap := by
+  simp only [planQuotientCutCounted, quotientLeavesCounted_result, planQuotient]
+  split
+  · rename_i hg
+    simp only [hg, bind, Option.bind]
+  · rename_i groups hg
+    simp only [balanceCounted_result, hg, bind, Option.bind]
+
+theorem planQuotientCutCounted_le (f : Formula) (cap : Nat) :
+    (planQuotientCutCounted f cap).2 ≤ 2 * f.length := by
+  have h := quotientLeavesCounted_le f cap f.zipIdx
+  dsimp only [planQuotientCutCounted]
+  split
+  · have hl := h.1
+    simp only [List.length_zipIdx] at hl
+    omega
+  · rename_i groups he
+    have hl := h.1
+    have hs := h.2 groups he
+    have hb := balanceCounted_le f cap groups.length groups
+    simp only [List.length_zipIdx] at hl hs
+    dsimp only
+    omega
+
 
 end GuardedPooling.Affine

@@ -185,14 +185,16 @@ theorem solveDimacs_quotient_packing (factor : Nat) (input : String) (b : Bool) 
 private def residualBudgetLimit (bytes : Nat) : Nat := 1 + 8 * bytes^2
 
 private def planTerminalCharge (n cap : Nat) (p : Affine.Plan) : Nat :=
-  p.binarySearchCost n + p.quotientPackingCost + (cap + 1) * p.quotientComparisons
+  p.binarySearchCost n + p.quotientPackingCost + (cap + 1) * p.quotientComparisons +
+    p.quotientPreparationCost n
 
 private def coveredTerminalLimit (factor bytes : Nat) : Nat :=
   let budget := residualBudgetLimit bytes
   let size := 8 * bytes + 1
   budget * Affine.binaryPlanUnitLimit (3 * bytes) budget +
     budget * (2 * (size^(factor * 2) * Affine.packingJoinLimit (factor * size))) +
-    ((factor + 1) * size) * (budget * (16 * size^(factor * 3)))
+    ((factor + 1) * size) * (budget * (16 * size^(factor * 3))) +
+    budget * (2 * Affine.quotientPreparationNodeLimit (3 * bytes) (budget + factor * size))
 
 private theorem planTerminalCharge_le (factor : Nat) (input : String) (n : Nat) (p : Affine.Plan)
     (hn : n ≤ 3 * input.utf8ByteSize) (hq : p.quotientBounded (rankCap factor input))
@@ -205,13 +207,25 @@ private theorem planTerminalCharge_le (factor : Nat) (input : String) (n : Nat) 
     have hlog := Nat.mul_le_mul_left factor (Nat.log2_le_self (8 * input.utf8ByteSize + 1))
     rw [rankCap, Nat.add_mul, Nat.one_mul]
     omega
-  exact Nat.add_le_add (Nat.add_le_add hs hpack) (Nat.mul_le_mul hcap hcmp)
+  let budget := residualBudgetLimit input.utf8ByteSize
+  let size := budget + factor * (8 * input.utf8ByteSize + 1)
+  have hc : rankCap factor input ≤ size := by
+    change rankCap factor input ≤ budget + factor * (8 * input.utf8ByteSize + 1)
+    unfold rankCap
+    exact Nat.le_trans (Nat.mul_le_mul_left _ (Nat.log2_le_self _)) (Nat.le_add_left _ _)
+  have hbudget : p.accounting.credit ≤ size := Nat.le_trans hb (Nat.le_add_right _ _)
+  have hv := Nat.le_trans (p.quotientPreparationCost_le _ _ _ _ hn hc hq hp hbudget)
+    (Nat.mul_le_mul_right _ hb)
+  exact Nat.add_le_add (Nat.add_le_add (Nat.add_le_add hs hpack) (Nat.mul_le_mul hcap hcmp)) hv
 
 /-- Execute the original solver and retain the charges covered by the
 component cost theorems. Planner visits and parity scan probes contribute one unit each.
 Terminal charges sum over the entire paid plan, an upper bound when
 evaluation exits early. Other work inside planner visits, preprocessing,
-validation, and terminal setup is outside this account. -/
+validation, and terminal setup is outside this account. The algebraic
+span and intersection checks of quotient validation and the coordinate
+setup of quotient leaves and joins are charged, as are the intersections
+for attempted quotient planner cuts. -/
 def solveDimacsCoveredCounted (factor : Nat) (input : String) : Except String Affine.Outcome × Nat :=
   let parsed := Dimacs.parseDimacsDecimalCounted input
   let parsing := (Dimacs.linesCounted input).2 + parsed.2
@@ -226,7 +240,7 @@ def solveDimacsCoveredCounted (factor : Nat) (input : String) : Except String Af
     | .ok (.residual n rows) =>
       let cap := rankCap factor input
       let planned := Affine.planResidualCounted n cap rows
-      let cost := initialCharge + planned.2
+      let cost := initialCharge + planned.2 + Affine.plannerIntersectionWork n cap rows
       match planned.1 with
       | .error msg => (.error msg, cost)
       | .ok none => (.ok .outside, cost)
@@ -260,7 +274,9 @@ theorem solveDimacsCoveredCounted_result (factor : Nat) (input : String) :
 with the rank-cap factor held fixed. -/
 def coveredSolverLimit (factor bytes : Nat) : Nat :=
   (23 * bytes + 9) + 352 * (bytes + 1)^3 + Affine.preprocessingEliminationLimit bytes +
-    18 * bytes^2 + 2 * residualBudgetLimit bytes + coveredTerminalLimit factor bytes
+    18 * bytes^2 + 2 * residualBudgetLimit bytes +
+    2 * residualBudgetLimit bytes * Affine.quotientPlanningUnitLimit (3 * bytes) (residualBudgetLimit bytes) +
+    coveredTerminalLimit factor bytes
 
 theorem solveDimacsCoveredCounted_cost (factor : Nat) (input : String) :
     (solveDimacsCoveredCounted factor input).2 ≤ coveredSolverLimit factor input.utf8ByteSize := by
@@ -287,6 +303,8 @@ theorem solveDimacsCoveredCounted_cost (factor : Nat) (input : String) :
         dsimp only
         have hb : Accounting.budget rows ≤ residualBudgetLimit input.utf8ByteSize :=
           preprocessBudget input f n rows hparse hpre
+        have hplanWork := Affine.plannerIntersectionWork_le n (3 * input.utf8ByteSize)
+          (rankCap factor input) rows _ (solveDimacs_residual_dimension input f n rows hparse hpre) hb
         have hv := Nat.le_trans (Affine.planResidualCounted_visits n (rankCap factor input) rows)
           (Nat.mul_le_mul_left 2 hb)
         cases hplan : (Affine.planResidualCounted n (rankCap factor input) rows).1 with
@@ -349,24 +367,74 @@ private theorem polynomialPow {f : Nat → Nat} (hf : HasPolynomialBound f) (k :
   rw [Nat.pow_mul, ← Nat.mul_pow]
   exact Nat.pow_le_pow_left (hi n) k
 
+
+set_option maxHeartbeats 500000 in
 /-- For each fixed rank-cap factor, a single polynomial bounds the
 combined charges on all inputs, including errors and outside outcomes. -/
 theorem solveDimacsCoveredCounted_polynomial (factor : Nat) :
     ∃ coefficient degree : Nat, ∀ input,
       (solveDimacsCoveredCounted factor input).2 ≤ coefficient * (input.utf8ByteSize + 1)^degree := by
-  have h : HasPolynomialBound (coveredSolverLimit factor) := by
-    unfold coveredSolverLimit coveredTerminalLimit residualBudgetLimit
-      Affine.preprocessingEliminationLimit Affine.binaryPlanUnitLimit Affine.binarySearchLimit
-      Affine.packingJoinLimit Affine.packingStepLimit
+  have hprefix : HasPolynomialBound (fun bytes =>
+      (23 * bytes + 9) + 352 * (bytes + 1)^3 + Affine.preprocessingEliminationLimit bytes +
+        18 * bytes^2 + 2 * residualBudgetLimit bytes) := by
+    unfold Affine.preprocessingEliminationLimit residualBudgetLimit
     repeat first
     | exact polynomialInput
     | exact polynomialConstant _
     | apply polynomialAdd
     | apply polynomialMul
     | apply polynomialPow
+  have hplan : HasPolynomialBound (fun bytes =>
+      2 * residualBudgetLimit bytes * Affine.quotientPlanningUnitLimit (3 * bytes)
+        (residualBudgetLimit bytes)) := by
+    unfold Affine.quotientPlanningUnitLimit Affine.intersectionLimit Affine.eliminationCharge
+      residualBudgetLimit
+    repeat first
+    | exact polynomialInput
+    | exact polynomialConstant _
+    | apply polynomialAdd
+    | apply polynomialMul
+    | apply polynomialPow
+  have hterminal : HasPolynomialBound (coveredTerminalLimit factor) := by
+    unfold coveredTerminalLimit
+    dsimp only
+    apply polynomialAdd
+    · unfold Affine.binaryPlanUnitLimit Affine.binarySearchLimit Affine.packingJoinLimit
+        Affine.packingStepLimit residualBudgetLimit
+      repeat first
+      | exact polynomialInput
+      | exact polynomialConstant _
+      | apply polynomialAdd
+      | apply polynomialMul
+      | apply polynomialPow
+    · apply polynomialMul
+      · unfold residualBudgetLimit
+        exact polynomialAdd (polynomialConstant 1)
+          (polynomialMul (polynomialConstant 8) (polynomialPow polynomialInput 2))
+      · apply polynomialMul (polynomialConstant 2)
+        unfold Affine.quotientPreparationNodeLimit
+        apply polynomialAdd
+        · unfold Affine.quotientValidationNodeLimit Affine.inclusionLimit Affine.eliminationCharge
+            residualBudgetLimit
+          repeat first
+          | exact polynomialInput
+          | exact polynomialConstant _
+          | apply polynomialAdd
+          | apply polynomialMul
+          | apply polynomialPow
+        · unfold Affine.quotientSetupNodeLimit Affine.intersectionLimit Affine.quotientCoordinatesLimit
+            Affine.eliminationCharge residualBudgetLimit
+          repeat first
+          | exact polynomialInput
+          | exact polynomialConstant _
+          | apply polynomialAdd
+          | apply polynomialMul
+          | apply polynomialPow
+  have h : HasPolynomialBound (coveredSolverLimit factor) :=
+    polynomialAdd (polynomialAdd hprefix hplan) hterminal
   obtain ⟨a, k, h⟩ := h
   exact ⟨a, k, fun input => Nat.le_trans (solveDimacsCoveredCounted_cost factor input)
     (h input.utf8ByteSize)⟩
 
-
 end GuardedPooling
+
