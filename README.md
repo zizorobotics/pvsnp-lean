@@ -4,7 +4,7 @@ Lean formalization and executable implementation for the guarded 3-CNF research.
 
 ## License
 
-The original Lean software and its associated software documentation are available under the [MIT License](LICENSE).
+The original Lean software and its associated software documentation are available under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 
 ## Credits
 
