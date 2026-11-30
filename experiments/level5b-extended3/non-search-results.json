@@ -1,8 +1,0 @@
-{
-  "mode": "affine plus existing bounded prechecks; no branching fallback",
-  "executable_sha256": "1cc86e86f4a08318d1a666aff989681da852c242ce8293693236c6d5b79173e2",
-  "elapsed_seconds": 0.36186109999835026,
-  "returncode": 0,
-  "stdout": "Extended2: 400/400 decided without fallback.\nAdditional: 800/800 decided without fallback.\nNo verdict: 0; wrong verdicts: 0.\nNo unbounded assignment enumeration or branching fallback is called; local checks use at most 32 assignments per fixed-size scope.\n",
-  "stderr": ""
-}

@@ -51,13 +51,3 @@ The Lean theorem is `GuardedPooling.OneInThree.affineRefutesCounted_le`. The equ
 The bound covers parity scans and metered Gaussian elimination. The SAT witness checks, canonicalization, residual construction, and full execution-level bit costs require additional accounting. The 400-case benchmark establishes the observed no-fallback behavior on that suite. An all-input polynomial runtime theorem for the complete solver requires a proof covering every execution path.
 
 This section reports the local Level 5b implementation and its tests.
-
-
-```sh
-git clone https://github.com/zizorobotics/pvsnp-lean.git
-cd pvsnp-lean/experiments/level5b-extended3
-lake build
-lake exe noFallbackCheck
-lake env lean BoundChecks.lean
-lake env lean VerifyNone.lean
-```
