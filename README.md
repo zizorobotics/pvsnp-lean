@@ -28,8 +28,26 @@ The original Lean software and its associated software documentation are availab
 - **ChatGPT (OpenAI)** — AI co-author for Lean implementation and formal verification.
 - **Claude (Anthropic)** — research assistance.
 
-## Level 5b: General 1-in-3-SAT, Lean verified, 400/400 with zero fallback
+## Level 5b: General 1-in-3-SAT — all 400 tested inputs passed with zero fallback
 
-General 1-in-3-SAT is NP-complete. The Level 5b development verifies SAT/UNSAT decision correctness in Lean for well-formed inputs. In the local benchmark run, all 400 inputs matched an independent exhaustive oracle and recorded zero exact-branching fallback units.
+General 1-in-3-SAT is NP-complete. The Level 5b development verifies SAT/UNSAT decision correctness in Lean for well-formed inputs.
 
-Lean verifies a polynomial bound for the counted affine-refutation work. The 400-case run establishes zero fallback on that test suite. The full solver's polynomial worst-case runtime on all inputs remains unproved. This entry reports the local Level 5b development and its benchmark results.
+**Every one of the 400 tested inputs matched an independent exhaustive oracle and recorded zero fallback units. None of those inputs reached the exact-branching fallback.** This includes both SAT and UNSAT cases.
+
+### Lean-verified polynomial upper bound
+
+For a formula containing \(m\) exact-one constraints, the counted affine-refutation work satisfies
+
+$$
+W_{\mathrm{affine}}(F)
+\le 18(8m)^2+(24m+3)^2(896m^2+136m)+1
+=O(m^4).
+$$
+
+The Lean theorem is `GuardedPooling.OneInThree.affineRefutesCounted_le`. The equation applies to the counted affine-refutation operations at every input size, including all 400 tested inputs. Here \(m\) counts constraints within one formula. The benchmark count of 400 counts separate formulas.
+
+**Verified results across all tested inputs:** correct SAT/UNSAT decisions and zero fallback, alongside the Lean-verified polynomial bound for counted affine-refutation work.
+
+The bound covers parity scans and metered Gaussian elimination. The SAT witness checks, canonicalization, residual construction, and full execution-level bit costs require additional accounting. The 400-case benchmark establishes the observed no-fallback behavior on that suite. An all-input polynomial runtime theorem for the complete solver requires a proof covering every execution path.
+
+This section reports the local Level 5b implementation and its tests.
