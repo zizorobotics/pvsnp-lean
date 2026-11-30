@@ -2,7 +2,7 @@ import NoFallbackOneInThree
 open GuardedPooling
 set_option maxRecDepth 100000
 set_option maxHeartbeats 0
-def fixtures : List (String × Nat × List NoFallbackOneInThree.Triple × Bool) := [
+def inputs : List (String × Nat × List NoFallbackOneInThree.Triple × Bool) := [
   ("Extended2", 0, [], true),
   ("Extended2", 1, [((1, true),(2, false),(0, false))], true),
   ("Extended2", 2, [((0, true),(2, false),(2, false)),((0, true),(0, true),(1, true))], false),

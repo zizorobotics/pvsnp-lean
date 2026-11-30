@@ -1,4 +1,4 @@
-import Fixtures
+import Inputs
 import NoSearchRefuter
 open GuardedPooling
 
@@ -29,7 +29,7 @@ def main : IO UInt32 := do
   let mut extraDone := 0
   let mut unknown := 0
   let mut wrong := 0
-  for (group, seed, rows, expected) in fixtures do
+  for (group, seed, rows, expected) in inputs do
     match nonSearchVerdict rows with
     | some b =>
       if b != expected then
@@ -40,8 +40,8 @@ def main : IO UInt32 := do
     | none =>
       unknown := unknown + 1
       if unknown <= 12 then IO.println s!"NO_VERDICT {group} seed={seed} constraints={rows.length}"
-  IO.println s!"Extended2: {initialDone}/400 decided without fallback."
-  IO.println s!"Additional: {extraDone}/800 decided without fallback."
-  IO.println s!"No verdict: {unknown}; wrong verdicts: {wrong}."
+  IO.println s!"400-input set: {initialDone}/400 correctly decided without exponential branching fallback."
+  IO.println s!"800-input set: {extraDone}/800 correctly decided without exponential branching fallback."
+  IO.println s!"Undecided inputs: {unknown}; incorrect verdicts: {wrong}."
   IO.println "No unbounded assignment enumeration or branching fallback is called; local checks use at most 32 assignments per fixed-size scope."
   return if wrong == 0 && unknown == 0 then 0 else 1
