@@ -10,6 +10,7 @@ From this directory, using the pinned Lean toolchain:
 lake build
 lake exe noFallbackCheck
 lake env lean BoundChecks.lean
+lake env lean VerifyNone.lean
 ```
 
 Expected executable output:
@@ -64,3 +65,13 @@ Archived local results are in `non-search-results.json` (affine plus bounded pre
 
 The original public solver remains available in the repository root.
 
+
+## Final fixture check
+
+The final command, `lake env lean VerifyNone.lean`, evaluates the no-`none` check and checks this Lean theorem:
+
+```lean
+∀ item ∈ fixtures, nonSearchVerdict item.2.2.1 ≠ none
+```
+
+It prints `true`, the theorem's type, and the verified statement. Its domain is exactly the 1,200 Extended3 fixtures. The theorem is not quantified over every possible input list.

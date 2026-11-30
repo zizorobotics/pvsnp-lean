@@ -59,4 +59,5 @@ cd pvsnp-lean/experiments/level5b-extended3
 lake build
 lake exe noFallbackCheck
 lake env lean BoundChecks.lean
+lake env lean VerifyNone.lean
 ```
