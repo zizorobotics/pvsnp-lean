@@ -1,0 +1,190 @@
+{
+  "executable_sha256": "ff13784ad2b15430d3c4e071d63fd791d935a6546f23020f2cda398ad19cadae",
+  "variables": 60,
+  "clauses": 258,
+  "timeout_seconds": 30,
+  "timing_scope": "wall time including process startup and preprocessing",
+  "oracle": "SymPy dpll2",
+  "cases": [
+    {
+      "seed": 601,
+      "input_file": "3sat-m258-seed601.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "51913a0c9dce846eee042ea84a8e3667369675fc50628e7bc11fee9d87cb7bb6",
+      "runs": [
+        {
+          "elapsed_seconds": 0.40210639999986597,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.2878970000001573,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.2854637999998886,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 602,
+      "input_file": "3sat-m258-seed602.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "eca29b2cef29c3f2905c0c1fdc42cfe88d4fe5038fbd6a719140cdb5dd73002b",
+      "runs": [
+        {
+          "elapsed_seconds": 0.5372254999992947,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.5339551000006395,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.538570300000174,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 603,
+      "input_file": "3sat-m258-seed603.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "62136e3077524a383e199166ca3720f99aef950fa8bd42362ebec0907c132b2c",
+      "runs": [
+        {
+          "elapsed_seconds": 0.13646139999946172,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.1334887000002709,
+          "output": "UNSAT | 258 clauses"
+        },
+        {
+          "elapsed_seconds": 0.1380726000006689,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 604,
+      "input_file": "3sat-m258-seed604.cnf",
+      "verdict": "SAT",
+      "input_sha256": "79c88ee3e196dd9dfd4adc652a66a455b7e78cedf116a47e67d92c7d2ae3dcb1",
+      "runs": [
+        {
+          "elapsed_seconds": 0.15156149999984336,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 605,
+      "input_file": "3sat-m258-seed605.cnf",
+      "verdict": "SAT",
+      "input_sha256": "b0d8a0592b92ae4de096261d19dbc002b58a11f193c787ec11ef0c3b29659363",
+      "runs": [
+        {
+          "elapsed_seconds": 0.12840910000068106,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 606,
+      "input_file": "3sat-m258-seed606.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "e2da55070cc2304f4146c60dd58c06085dd50248f8e96f0fe270ce4f843d2aa1",
+      "runs": [
+        {
+          "elapsed_seconds": 0.40867529999923136,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 607,
+      "input_file": "3sat-m258-seed607.cnf",
+      "verdict": "SAT",
+      "input_sha256": "f920eb82aaf472515489f212c5e2ee622b2ddd06b8c704eb89e96a157efd9e26",
+      "runs": [
+        {
+          "elapsed_seconds": 0.10869269999966491,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 608,
+      "input_file": "3sat-m258-seed608.cnf",
+      "verdict": "SAT",
+      "input_sha256": "b8d99075a603fc40a30b541c0a61e0cc5d71853761d119e727c02b472a2d1acc",
+      "runs": [
+        {
+          "elapsed_seconds": 0.17065790000015113,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 609,
+      "input_file": "3sat-m258-seed609.cnf",
+      "verdict": "SAT",
+      "input_sha256": "5f7c26f894faa6eb0309c52f1bc4030b661d544355c1e6b1a297b1f05ed1a8da",
+      "runs": [
+        {
+          "elapsed_seconds": 0.11841670000012527,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 610,
+      "input_file": "3sat-m258-seed610.cnf",
+      "verdict": "SAT",
+      "input_sha256": "9aa4fa8b56390988498f9959f43875c81f2cb8639b0051900e365921f3eab60e",
+      "runs": [
+        {
+          "elapsed_seconds": 0.2212863999993715,
+          "output": "SAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 611,
+      "input_file": "3sat-m258-seed611.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "3d5d791729d9aaf367fec42799ea9654fb129f41fce31a7c8fbe920ba0ca6f1e",
+      "runs": [
+        {
+          "elapsed_seconds": 0.3776605000002746,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 612,
+      "input_file": "3sat-m258-seed612.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "522583cdff4b96023b25f7da5c3583fa02920fc0e371f5ac311b036e4ae94242",
+      "runs": [
+        {
+          "elapsed_seconds": 0.17857230000026902,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    },
+    {
+      "seed": 613,
+      "input_file": "3sat-m258-seed613.cnf",
+      "verdict": "UNSAT",
+      "input_sha256": "5454016e6ba15ff41494c14f628b18ba6ae0608818e118412aed2673760c02a0",
+      "runs": [
+        {
+          "elapsed_seconds": 0.1505753999999797,
+          "output": "UNSAT | 258 clauses"
+        }
+      ]
+    }
+  ]
+}

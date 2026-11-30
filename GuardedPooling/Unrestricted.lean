@@ -147,14 +147,113 @@ private theorem covers_restrict {x : Nat} {keys : List Nat} {f : CNF}
     obtain ⟨hm, hn⟩ := List.mem_filter.mp hl
     exact (List.mem_cons.mp (h original ho l hm)).resolve_left (by simpa using hn)
 
-/-- Branch on each occurring variable. Discard satisfied clauses, stop at an
-empty clause, and stop once all clauses are satisfied. -/
+/-- The first forced literal, if a unit clause is present. -/
+def firstUnit (f : CNF) : Option Lit :=
+  f.findSome? fun row => match row with
+    | [l] => some l
+    | _ => none
+
+private theorem firstUnit_mem {f : CNF} {l : Lit} (h : firstUnit f = some l) :
+    [l] ∈ f := by
+  unfold firstUnit at h
+  obtain ⟨row, hr, he⟩ := List.exists_of_findSome?_eq_some h
+  cases row with
+  | nil => simp at he
+  | cons a rest =>
+    cases rest with
+    | nil => simp at he; subst a; exact hr
+    | cons => simp at he
+
+private theorem restrict_unit_exact {f : CNF} {l : Lit} (h : [l] ∈ f) :
+    Sat (restrict l.1 l.2 f) ↔ Sat f := by
+  constructor
+  · rintro ⟨s, hs⟩
+    exact ⟨_, (models_restrict s l.1 l.2 f).mp hs⟩
+  · rintro ⟨s, hs⟩
+    have hv : s l.1 = l.2 := by simpa [Holds] using hs [l] h
+    have he : setVar s l.1 l.2 = s := by
+      funext y
+      by_cases hy : y = l.1 <;> simp_all [setVar]
+    exact ⟨s, (models_restrict s l.1 l.2 f).mpr (he.symm ▸ hs)⟩
+
+/-- Repeatedly apply forced literals. Fuel limits work, never correctness:
+    stopping early leaves an equivalent residual formula for exact search. -/
+def propagateUnits : Nat → CNF → CNF
+  | 0, f => f
+  | fuel + 1, f => match firstUnit f with
+    | none => f
+    | some l => propagateUnits fuel (restrict l.1 l.2 f)
+
+theorem propagateUnits_exact (fuel : Nat) (f : CNF) :
+    Sat (propagateUnits fuel f) ↔ Sat f := by
+  induction fuel generalizing f with
+  | zero => rfl
+  | succ fuel ih =>
+    simp only [propagateUnits]
+    split
+    · rfl
+    · rename_i l h
+      exact (ih _).trans (restrict_unit_exact (firstUnit_mem h))
+
+theorem propagateUnits_length_le (fuel : Nat) (f : CNF) :
+    (propagateUnits fuel f).length ≤ f.length := by
+  induction fuel generalizing f with
+  | zero => exact Nat.le_refl _
+  | succ fuel ih =>
+    simp only [propagateUnits]
+    split
+    · exact Nat.le_refl _
+    · exact Nat.le_trans (ih _) (restrict_length_le _ _ _)
+
+/-- Reserved clause-list visits for repeated unit lookup and restriction.
+    The cost of visiting the literals within a clause is separate. -/
+def propagationScanBudget : Nat → CNF → Nat
+  | 0, _ => 0
+  | fuel + 1, f => match firstUnit f with
+    | none => f.length
+    | some l => 2 * f.length + propagationScanBudget fuel (restrict l.1 l.2 f)
+
+theorem propagationScanBudget_le (fuel : Nat) (f : CNF) :
+    propagationScanBudget fuel f ≤ (2 * fuel + 1) * f.length := by
+  induction fuel generalizing f with
+  | zero => simp [propagationScanBudget]
+  | succ fuel ih =>
+    simp only [propagationScanBudget]
+    split
+    · exact Nat.le_mul_of_pos_left _ (by omega)
+    · rename_i l h
+      have hb := Nat.le_trans (ih (restrict l.1 l.2 f))
+        (Nat.mul_le_mul_left (2 * fuel + 1) (restrict_length_le l.1 l.2 f))
+      calc
+        _ ≤ 2 * f.length + (2 * fuel + 1) * f.length := Nat.add_le_add_left hb _
+        _ = _ := by simp [Nat.mul_add, Nat.add_mul, Nat.mul_comm, Nat.mul_left_comm]; omega
+
+private theorem covers_propagate (keys : List Nat) (fuel : Nat) (f : CNF)
+    (hc : Covers keys f) : Covers keys (propagateUnits fuel f) := by
+  induction fuel generalizing f with
+  | zero => exact hc
+  | succ fuel ih =>
+    simp only [propagateUnits]
+    split
+    · exact hc
+    · apply ih
+      intro row hr l hl
+      obtain ⟨original, ho, he⟩ := List.mem_filterMap.mp hr
+      split at he
+      · contradiction
+      · have he' := Option.some.inj he
+        rw [← he'] at hl
+        exact hc original ho l (List.mem_filter.mp hl).1
+
+/-- Propagate units before each exact branching step. Original keys still
+    bound recursion, even when propagation removes variables early. -/
 private def search : List Nat → CNF → Bool
   | [], f => modelCheck (fun _ => false) f
   | x :: keys, f =>
-    if f.isEmpty then true
-    else if f.contains [] then false
-    else search keys (restrict x false f) || search keys (restrict x true f)
+    let g := propagateUnits (x :: keys).length f
+    if g.isEmpty then true
+    else if g.contains [] then false
+    else search keys (restrict x false g) || search keys (restrict x true g)
 
 private theorem search_exact (keys : List Nat) (f : CNF) (hc : Covers keys f) :
     search keys f = true ↔ Sat f := by
@@ -168,17 +267,26 @@ private theorem search_exact (keys : List Nat) (f : CNF) (hc : Covers keys f) :
       intro c h1 l h2
       exact False.elim (by simpa using hc c h1 l h2)
   | cons x keys ih =>
-    cases f with
-    | nil => simp [search, Sat, Models]
+    let g := propagateUnits (x :: keys).length f
+    have hg := covers_propagate (x :: keys) (x :: keys).length f hc
+    have he := propagateUnits_exact (x :: keys).length f
+    change (if g.isEmpty then true else if g.contains [] then false else
+      search keys (restrict x false g) || search keys (restrict x true g)) = true ↔ Sat f
+    rw [← he]
+    change _ ↔ Sat g
+    change Covers (x :: keys) g at hg
+    cases hcase : g with
+    | nil => simp [Sat, Models]
     | cons row rest =>
+      rw [hcase] at hg
       by_cases h : [] ∈ row :: rest
       · have hu : ¬ Sat (row :: rest) := by
           rintro ⟨s, hs⟩
           simpa [Holds] using hs [] h
-        simp [search, h, hu]
-      · simp only [search, List.isEmpty_cons, Bool.false_eq_true, if_false,
+        simp [h, hu]
+      · simp only [List.isEmpty_cons, Bool.false_eq_true, if_false,
           List.contains_iff_mem, h, Bool.or_eq_true]
-        rw [ih _ (covers_restrict hc false), ih _ (covers_restrict hc true)]
+        rw [ih _ (covers_restrict hg false), ih _ (covers_restrict hg true)]
         exact (sat_split x (row :: rest)).symm
 
 /-- The result is correct for every finite CNF. There is no width restriction. -/
@@ -541,26 +649,30 @@ theorem countedWorkBeforeBranching_le (size : Nat) (f : CNF) :
   Nat.add_le_add (Nat.add_le_add (localClauseScanBudget_le f) (pairClauseScanBudget_le f))
     (blockCoverCost_le size f.length f)
 
-/-- Mirror the exact fallback's short-circuit order. Charge a call and one
-clause-list visit per row for each scan that the call starts. -/
+/-- Reserve clause-list scans for propagation and exact branching.
+    Each propagation iteration reserves two scans, including restriction;
+    one extra scan covers the final unsuccessful unit lookup. Literal visits
+    and bit costs within each clause remain separate from this counter. -/
 private def searchCounted : List Nat → CNF → Bool × Nat
   | [], f => (modelCheck (fun _ => false) f, 1 + f.length)
   | x :: keys, f =>
-    if f.isEmpty then (true, 1)
-    else if f.contains [] then (false, 1 + f.length)
+    let g := propagateUnits (x :: keys).length f
+    let charge := 1 + (2 * (x :: keys).length + 4) * f.length
+    if g.isEmpty then (true, charge)
+    else if g.contains [] then (false, charge)
     else
-      let left := searchCounted keys (restrict x false f)
-      if left.1 then (true, 1 + 2 * f.length + left.2)
+      let left := searchCounted keys (restrict x false g)
+      if left.1 then (true, charge + left.2)
       else
-        let right := searchCounted keys (restrict x true f)
-        (right.1, 1 + 3 * f.length + left.2 + right.2)
+        let right := searchCounted keys (restrict x true g)
+        (right.1, charge + left.2 + right.2)
 
 private theorem searchCounted_result (keys : List Nat) (f : CNF) :
     (searchCounted keys f).1 = search keys f := by
   induction keys generalizing f with
   | nil => rfl
   | cons x keys ih =>
-    simp only [searchCounted, search]
+    simp only [searchCounted, search, List.length_cons]
     split
     · rfl
     · split
@@ -572,35 +684,39 @@ private theorem searchCounted_result (keys : List Nat) (f : CNF) :
           simp [h, ih]
 
 private theorem searchCounted_le (keys : List Nat) (f : CNF) :
-    (searchCounted keys f).2 ≤ (2 ^ (keys.length + 1) - 1) * (1 + 3 * f.length) := by
+    (searchCounted keys f).2 ≤
+      (2 ^ (keys.length + 1) - 1) * (1 + (2 * keys.length + 4) * f.length) := by
   induction keys generalizing f with
   | nil => simp [searchCounted]; omega
   | cons x keys ih =>
     let nodes := 2 ^ (keys.length + 1) - 1
-    let toll := 1 + 3 * f.length
+    let toll := 1 + (2 * (x :: keys).length + 4) * f.length
     have hp : 0 < (2 : Nat) ^ (keys.length + 1) := Nat.pow_pos (by decide)
     have hnodes : 2 ^ ((x :: keys).length + 1) - 1 = nodes + nodes + 1 := by
       simp only [List.length_cons]
       dsimp [nodes]
       omega
-    have hb (value : Bool) : (searchCounted keys (restrict x value f)).2 ≤ nodes * toll := by
-      exact Nat.le_trans (ih _) (Nat.mul_le_mul_left _ (by
-        have h := restrict_length_le x value f
-        dsimp [toll]
-        omega))
+    have hb (value : Bool) :
+        (searchCounted keys (restrict x value (propagateUnits (x :: keys).length f))).2 ≤
+          nodes * toll := by
+      refine Nat.le_trans (ih _) (Nat.mul_le_mul_left _ ?_)
+      have hl := Nat.le_trans (restrict_length_le x value _)
+        (propagateUnits_length_le (x :: keys).length f)
+      dsimp [toll]
+      exact Nat.add_le_add_left (Nat.mul_le_mul (by omega) hl) 1
     rw [hnodes, Nat.add_mul, Nat.add_mul, Nat.one_mul]
     have hl := hb false
     have hr := hb true
     dsimp [toll] at *
     simp only [searchCounted]
+    simp only [List.length_cons] at *
     split
     · omega
     · split
       · omega
       · split <;> omega
 
-/-- Verdict and reserved clause-list visits for a direct exact decision.
-Variable extraction and the bit cost of a visit are outside this counter. -/
+/-- Exact verdict and reserved propagation/search clause-list scans. -/
 def decideCNFCounted (f : CNF) : Bool × Nat :=
   searchCounted (Frontier.vars f).eraseDups f
 
@@ -610,7 +726,8 @@ theorem decideCNFCounted_result (f : CNF) :
 
 theorem decideCNFCounted_le (f : CNF) :
     (decideCNFCounted f).2 ≤
-      (2 ^ ((Frontier.vars f).eraseDups.length + 1) - 1) * (1 + 3 * f.length) :=
+      (2 ^ ((Frontier.vars f).eraseDups.length + 1) - 1) *
+        (1 + (2 * (Frontier.vars f).eraseDups.length + 4) * f.length) :=
   searchCounted_le _ _
 
 private def leafBranchCounted (size : Nat) (f : CNF) : Bool × Nat :=
