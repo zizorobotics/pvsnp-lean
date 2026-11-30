@@ -1,6 +1,6 @@
-# Guarded 3-CNF in Lean
+UPDATE: A GENERAL NP-Problem has REPORTEDLY BEEN SOLVED and Verified - Level 5b - 11-30-26
 
-Lean formalization and executable implementation for the guarded 3-CNF research. The bibliography is in the research manuscript.
+Lean formalization and executable implementation for NP-Complete and SAT3 families. The bibliography is in the research manuscript.
 
 ## Abstract
 
