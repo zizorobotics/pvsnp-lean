@@ -51,6 +51,7 @@ private def usage : String :=
   "lake exe guarded-pooling --frontier MAX_BAG_WIDTH PATH   Solve strict 3-CNF of bounded frontier width in the given clause order.\n" ++
   "lake exe guarded-pooling --3sat PATH   Decide unrestricted 3-CNF using exact branching when needed.\n" ++
   "lake exe guarded-pooling --affine FACTOR PATH   Run the experimental affine rank-bounded solver.\n" ++
+  "lake exe guarded-pooling --1in3sat PATH  Decide signed 1-in-3-SAT and report fallback work.\n" ++
   "Canonical layout: in-order grid rows, optional padded challenges, and consecutive block offsets.\n" ++
   "Use lake build to check the Lean proofs."
 
@@ -97,6 +98,10 @@ def main (args : List String) : IO UInt32 := do
         let d := Unrestricted.decide input.utf8ByteSize f
         IO.println s!"{showVerdict d.result} | {f.length} clauses"
         pure 0
+  | ["--1in3sat", path] =>
+    match OneInThree.solveDimacs (← IO.FS.readFile path) with
+    | .error msg => IO.eprintln msg; pure 1
+    | .ok (b, work) => IO.println s!"{if b then "SAT" else "UNSAT"} | fallback units: {work}"; pure 0
   | ["--affine", factor, path] =>
     let some c := factor.toNat? | throw (IO.userError "FACTOR must be a natural number")
     let input ← IO.FS.readFile path
