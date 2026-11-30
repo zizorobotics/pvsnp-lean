@@ -1,0 +1,7 @@
+{
+  "executable_sha256": "9d4bad30581d47e258cd32d982f88030ded6e17601dc348fa1a98f31c54feda1",
+  "elapsed_seconds": 0.49157630000081554,
+  "returncode": 0,
+  "stdout": "NO_VERDICT Extended2 seed=399 constraints=3\nNO_VERDICT additional seed=80277 constraints=5\nNO_VERDICT additional seed=80751 constraints=6\nExtended2: 399/400 decided without fallback.\nAdditional: 798/800 decided without fallback.\nNo verdict: 3; wrong verdicts: 0.\nNo exhaustive assignment enumeration or fallback decision procedure is called by this executable.\n",
+  "stderr": ""
+}
