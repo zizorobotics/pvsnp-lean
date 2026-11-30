@@ -27,3 +27,9 @@ The original Lean software and its associated software documentation are availab
 - **Ziad Ramadan** — project author.
 - **ChatGPT (OpenAI)** — AI co-author for Lean implementation and formal verification.
 - **Claude (Anthropic)** — research assistance.
+
+## Level 5b: General 1-in-3-SAT, Lean verified, 400/400 with zero fallback
+
+General 1-in-3-SAT is NP-complete. The Level 5b development verifies SAT/UNSAT decision correctness in Lean for well-formed inputs. In the local benchmark run, all 400 inputs matched an independent exhaustive oracle and recorded zero exact-branching fallback units.
+
+Lean verifies a polynomial bound for the counted affine-refutation work. The 400-case run establishes zero fallback on that test suite. The full solver's polynomial worst-case runtime on all inputs remains unproved. This entry reports the local Level 5b development and its benchmark results.
